@@ -1,0 +1,147 @@
+DeckTX for Windows - airplane build (version 9)
+===============================================
+
+This is the same airplane build of DeckTX you run on the Steam Deck (version 9),
+ported to Windows 10 and 11 (64-bit). It flies the plane with a game controller
+through your ELRS TX module, and shows FPV video from a USB video receiver or
+capture card.
+
+Starting it
+-----------
+  1. Keep all the files in this folder together, then double-click DeckTX.exe.
+     Nothing needs installing.
+  2. If Windows says "Windows protected your PC", click "More info" and then
+     "Run anyway". The app isn't code-signed, so Windows doesn't recognise it.
+  3. For full screen: right-click DeckTX.exe > Create shortcut (on Windows 11 it's
+     under "Show more options"). Right-click the shortcut > Properties, and add
+     --fullscreen  to the end of
+     "Target" (after the closing quote, with a space before it). Full screen adds
+     an Exit button.
+
+Game controller
+---------------
+  Plug in or pair an Xbox, PlayStation or Switch Pro controller before or after
+  starting the app, then pick it in the "Gamepad" list.
+  If Steam is open, its desktop controller settings can turn the controller into a
+  mouse. If the sticks move the mouse pointer, close Steam while flying.
+
+  Xbox button       PlayStation      Does
+  ---------------   --------------   -----------------------------------------
+  Right stick L/R   Right stick L/R  CH1 Roll (ailerons)
+  Right stick U/D   Right stick U/D  CH2 Pitch (elevator)
+  RT                R2               CH3 Throttle (only when armed)
+  Left stick L/R    Left stick L/R   CH4 Yaw (rudder)
+  LB                L1               Arm/disarm the throttle (also CH5)
+  RB                R1               CH6 toggle
+  Menu              Options          CH7 toggle
+  View              Share/Create     CH8 toggle
+  Y                 Triangle         FPV video view on/off (not sent to the plane)
+  X                 Square           Controls overlay on/off in the FPV view (not sent)
+
+  The throttle stays at minimum until you press LB/L1 to arm it. Connecting or
+  disconnecting always disarms it. With no TX module connected you're in preview
+  mode: the bars move so you can check the controller, but nothing is sent.
+
+TX module (RadioMaster Ranger Nano)
+-----------------------------------
+  Set the module up exactly as for the Steam Deck (the one-time hardware.html pin
+  change, and power from the XT30 battery lead). A module already set up for the
+  Deck works on the PC as it is.
+
+  1. Power the module and plug its USB-C into the PC.
+  2. It appears in "Serial Port" as a COM port (for example COM3).
+     If no COM port appears, Windows is missing the USB driver: install the
+     "CP210x USB to UART Bridge VCP driver" from Silicon Labs (silabs.com), or the
+     CH340 driver if your module or adapter uses that chip, then plug it in again.
+  3. Leave the baud rate at 921600 and click Connect.
+  4. While connected, the controller only flies the plane: it can't click buttons
+     in the app. Use the mouse for the app.
+
+FPV video
+---------
+  Plug in the USB video receiver or capture card and press Y (or click "Start FPV
+  view"). A webcam also works for testing. The top-left corner shows SAFE/ARMED
+  with throttle %, link quality, and the plane's battery voltage.
+
+  The bottom-left corner shows your controls like a radio's two sticks: the left
+  box is rudder (left/right) and throttle (up/down, from RT), the right box is
+  roll and pitch. The throttle dot is red when armed and green when safe, and
+  Aux 2-4 light up when their switches are on. It shows what is actually sent to
+  the plane. Press X (or click "Hide controls") to hide or show it.
+
+  If no video device shows up:
+    - Windows Settings > Privacy & security > Camera: turn on "Camera access" and
+      "Let desktop apps access your camera".
+    - Only one app can use a camera at a time. Close the Camera app, Teams, Zoom,
+      OBS or Discord.
+
+Updates (version 9)
+-------------------
+  This is the last version you install by hand.
+  DeckTX now updates itself. Each time it opens, it checks
+  github.com/footmeat/DeckTX-airplane for a newer version (this needs internet; without
+  it, the top line just says it couldn't check). When there is one, the top of the panel
+  shows "Update available", a "What's new" list and an "Install update" button.
+  It downloads the new version, checks that it matches the published checksum exactly,
+  swaps it in and restarts. The plane's saved last known location is kept.
+  It never installs while connected to the TX module: disconnect first.
+  If anything about a download is wrong, it isn't installed and DeckTX stays as it was.
+
+Plane GPS and autopilot (version 8)
+-----------------------------------
+  This needs a flight controller with a GPS on the plane, such as a SpeedyBee F405
+  Wing running INAV. Without one, nothing changes.
+
+  FPV view, top-right corner:
+    - Flight mode: autopilot modes (RETURNING HOME, CRUISE, LOITER, WAYPOINT MISSION)
+      in blue, FAILSAFE in red, WAITING FOR GPS in yellow.
+    - Home: distance, with a green arrow pointing home from the plane's point of view
+      (up = straight ahead).
+    - Height above home, red when over the FAA's 400 ft limit. Speed and satellites.
+    - If the GPS reports stop: GPS SIGNAL LOST, and where the plane was last seen.
+
+  Control panel, "Plane GPS" at the top:
+    - Position, distance and direction from home, height and speed.
+    - Home is where the plane was when you armed it on the ground (like INAV does).
+      "Set home to the plane's position" resets it.
+    - Last known location, with "Open map", "Copy coordinates" and a QR code your
+      phone's camera can scan to open the map there. It's saved on this PC, so it's
+      still there if DeckTX closes or crashes, or the battery dies.
+
+  Setting up INAV to work with DeckTX (INAV Configurator, on a PC):
+    1. Ports: set the UART wired to the ER6's CRSF port to "Serial RX", and turn on GPS
+       on the UART the GPS is wired to. Receiver tab: type Serial, provider CRSF.
+    2. Check the Receiver tab bars move the right way with DeckTX connected.
+    3. Modes: DeckTX's switches send about 1000 when off and 1500 when on, so use the
+       range 1300-2100 for each:
+         ARM               Aux 1  (LB / L1)
+         ANGLE             Aux 2  (RB / R1)
+         NAV RTH           Aux 3  (Menu / Options)
+         NAV CRUISE        Aux 4  (View / Share)
+       Release the trigger before arming: INAV won't arm with the throttle up.
+    4. Failsafe: set it to RTH (return to home).
+    5. ELRS sends the GPS back on its own. Leave "Telem Ratio" in the module's settings at
+       Std; if GPS updates are slow, try 1:16 or 1:8.
+    6. Propeller off: arm, switch to ANGLE, tilt the plane by hand and check every
+       control surface moves to level it, not the wrong way. Do this before every first
+       flight after a change.
+  Fly the first flights in ANGLE close by. Test RTH high up and nearby before trusting
+  it. Keep the plane where you can see it: the FAA requires it, autopilot or not.
+
+Before flying
+-------------
+  - Stop the PC from going to sleep, and keep a laptop plugged in. If the PC
+    sleeps, the plane loses its signal.
+  - Set the receiver failsafe so the throttle goes to minimum on signal loss.
+  - Bench-test with the propeller removed.
+
+License and source
+------------------
+DeckTX is free software under the GNU GPL v3 (see LICENSE). Original source:
+  https://github.com/PixelyIon/DeckTX
+The exact changes made for this build are in decktx-airplane.patch. Apply it to
+commit efa02a6, or get the full source with history from
+https://github.com/footmeat/DeckTX-airplane. Libraries included in the app and their licenses:
+THIRD-PARTY-NOTICES.txt. To build for Windows from Linux with MinGW-w64:
+  cmake -B build-win -G Ninja -DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-toolchain.cmake -DCMAKE_BUILD_TYPE=Release
+  ninja -C build-win

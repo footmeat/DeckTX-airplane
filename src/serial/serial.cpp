@@ -132,7 +132,9 @@ std::vector<SerialPortInfo> ListSerialPorts() {
 #elif SERIAL_LINUX
 
     const std::string sysClassTTY{"/sys/class/tty/"};
-    const std::regex ttyPattern{"^ttyS|^ttyUSB|^ttyACM"};
+    // Only USB serial devices: TX modules connect over USB, and opening a built-in ttyS port with nothing
+    // attached (the Steam Deck has several) can block forever and freeze the app.
+    const std::regex ttyPattern{"^ttyUSB|^ttyACM"};
 
     for (const auto& entry : std::filesystem::directory_iterator(sysClassTTY)) {
         std::string portName{entry.path().filename().string()};
@@ -190,8 +192,11 @@ constexpr COMMTIMEOUTS DefaultTimeouts{
 SerialPort::SerialPort(std::string devicePath, size_t baudRate) {
 #if SERIAL_WIN
 
+    // Windows only accepts bare "COMn" names up to COM9; USB adapters often get COM10 or higher, which need the
+    // "\\.\" device namespace prefix. The prefix works for every COM port, so always use it.
+    std::string windowsPath{devicePath.starts_with("\\\\") ? devicePath : "\\\\.\\" + devicePath};
     handle = CreateFile(
-        _T(devicePath.c_str()),
+        _T(windowsPath.c_str()),
         GENERIC_READ | GENERIC_WRITE,
         0,
         NULL,
@@ -226,9 +231,13 @@ SerialPort::SerialPort(std::string devicePath, size_t baudRate) {
 
 #elif SERIAL_LINUX
 
-    fd = open(devicePath.c_str(), O_RDWR | O_NOCTTY);
-    if (fd == -1)
+    // O_NONBLOCK so open() can't hang waiting for a carrier signal; blocking mode is restored once CLOCAL is set below.
+    fd = open(devicePath.c_str(), O_RDWR | O_NOCTTY | O_NONBLOCK | O_CLOEXEC);
+    if (fd == -1) {
+        if (errno == EACCES)
+            throw Exception("No permission to open {}. Run the installer again (it adds you to the serial port group), then restart the Deck.", devicePath);
         throw Exception("Failed to open serial port ({}): {}", devicePath, strerror(errno));
+    }
 
     if (tcflush(fd, TCIOFLUSH) == -1)
         throw Exception("Failed to flush serial port ({}): {}", devicePath, strerror(errno));
@@ -293,6 +302,10 @@ SerialPort::SerialPort(std::string devicePath, size_t baudRate) {
 
     if (tcflow(fd, TCOON) == -1)
         throw Exception("Failed to start serial port ({}): {}", devicePath, strerror(errno));
+
+    int flags{fcntl(fd, F_GETFL)};
+    if (flags == -1 || fcntl(fd, F_SETFL, flags & ~O_NONBLOCK) == -1)
+        throw Exception("Failed to set serial port blocking mode ({}): {}", devicePath, strerror(errno));
 
 #endif
 }

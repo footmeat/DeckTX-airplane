@@ -55,9 +55,10 @@ std::optional<FrameV> Interface::ReceiveFrame(std::chrono::time_point<std::chron
             return std::nullopt;
 
         u8 byte{*optionalByte};
-        if (byte == SyncByte) {
-            break;
-        } else if (static_cast<Address>(byte) == Address::CrsfTransmitter
+        // In CRSF the sync byte is also the first byte of the frame (the flight controller's address), so frames that
+        // start with it are read the same way as frames addressed to the radio or the TX module.
+        if (byte == SyncByte
+            || static_cast<Address>(byte) == Address::CrsfTransmitter
                    || static_cast<Address>(byte) == Address::RadioTransmitter) {
             readAddress = true;
             frame[0] = byte;
@@ -86,7 +87,10 @@ std::optional<FrameV> Interface::ReceiveFrame(std::chrono::time_point<std::chron
     if (crc != frameCrc)
         throw Exception("CRC mismatch: expected 0x{:02X}, got 0x{:02X}", crc, frameCrc);
 
-    if (frame == oldFrame)
+    // Repeated telemetry is a fresh reading (a plane sitting still sends the same GPS report), so only other frames
+    // are dropped when they repeat.
+    bool telemetry{header->type == FrameType::Gps || header->type == FrameType::FlightMode || header->type == FrameType::BatterySensor || header->type == FrameType::LinkStatistics};
+    if (frame == oldFrame && !telemetry)
         return ReceiveFrame(timeout);
     else
         oldFrame = frame;

@@ -300,46 +300,53 @@ struct VarioData {
 };
 
 struct GpsData {
-    i32 latitude; //!< Degree / 10`000`000.
-    i32 longitude; //!< Degree / 10`000`000.
-    u16 groundSpeed; //!< km/h / 10.
-    u16 gpsHeading; //!< Degree / 100.
-    u16 altitude; //!< Meters, ­1000m offset.
+    i32 latitude; //!< Degrees * 10`000`000, big endian.
+    i32 longitude; //!< Degrees * 10`000`000, big endian.
+    u16 groundSpeed; //!< km/h * 10, big endian.
+    u16 gpsHeading; //!< Degrees * 100, big endian.
+    u16 altitude; //!< Meters + 1000m offset, big endian.
     u8 satellitesInUse;
 
     /*
      * @return Latitude in degrees.
      */
     constexpr double Latitude() const {
-        return static_cast<float>(latitude) / 10000000.0f;
+        return static_cast<double>(std::byteswap(latitude)) / 10000000.0;
     }
 
     /*
      * @return Longitude in degrees.
      */
     constexpr double Longitude() const {
-        return static_cast<float>(longitude) / 10000000.0f;
+        return static_cast<double>(std::byteswap(longitude)) / 10000000.0;
     }
 
     /*
      * @return Ground speed in km/h.
      */
     constexpr float GroundSpeed() const {
-        return static_cast<float>(groundSpeed) / 10.0f;
+        return static_cast<float>(std::byteswap(groundSpeed)) / 10.0f;
     }
 
     /*
-     * @return GPS heading in degrees.
+     * @return Direction of travel over the ground in degrees, clockwise from north.
      */
     constexpr float GpsHeading() const {
-        return static_cast<float>(gpsHeading) / 100.0f;
+        return static_cast<float>(std::byteswap(gpsHeading)) / 100.0f;
     }
 
     /*
-     * @return Altitude in meters, relative to the ground.
+     * @return Altitude in meters. INAV and Betaflight send it relative to where the plane was armed, ArduPilot sends it above sea level.
      */
     constexpr float Altitude() const {
-        return static_cast<float>(altitude) + 1000.0f;
+        return static_cast<float>(std::byteswap(altitude)) - 1000.0f;
+    }
+
+    /*
+     * @return If this holds a usable position, flight controllers send all zeroes before the GPS gets a fix.
+     */
+    constexpr bool HasFix() const {
+        return satellitesInUse >= 4 && (latitude != 0 || longitude != 0);
     }
 };
 

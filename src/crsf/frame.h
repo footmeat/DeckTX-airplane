@@ -95,6 +95,45 @@ struct LinkStatisticsFrame : public Frame {
     }
 };
 
+/**
+ * @brief The plane's GPS position, sent by its flight controller and relayed by the TX module.
+ */
+struct GpsFrame : public Frame {
+    static constexpr FrameType Type{FrameType::Gps};
+
+    GpsData gps;
+
+    inline GpsFrame(std::span<u8> data)
+        : Frame(data)
+        , gps{} {
+        if (data.size() < HeaderSize + sizeof(GpsData) + FrameCrcSize)
+            throw Exception("GPS frame too short: {} bytes", data.size());
+        gps = *reinterpret_cast<GpsData*>(data.data() + HeaderSize);
+    }
+};
+
+/**
+ * @brief The flight mode name the flight controller reports, such as "ANGL" or "RTH".
+ */
+struct FlightModeFrame : public Frame {
+    static constexpr FrameType Type{FrameType::FlightMode};
+
+    std::string flightMode;
+
+    inline FlightModeFrame(std::span<u8> data)
+        : Frame(data) {
+        if (data.size() <= HeaderSize + FrameCrcSize)
+            return;
+        auto payload{data.subspan(HeaderSize, data.size() - HeaderSize - FrameCrcSize)};
+        for (u8 character : payload) {
+            if (character == '\0')
+                break;
+            if (character >= 0x20 && character <= 0x7E)
+                flightMode.push_back(static_cast<char>(character));
+        }
+    }
+};
+
 struct RcChannelsFrame : public Frame {
     static constexpr FrameType Type{FrameType::RcChannelsPacked};
 
@@ -298,7 +337,7 @@ struct RadioIdFrame : public ExtFrame {
     }
 };
 
-using FrameV = std::variant<BatterySensorFrame, LinkStatisticsFrame, RcChannelsFrame, PingFrame, DeviceInfoFrame, ParameterSettingsEntryFrame, ParameterReadFrame, ParameterWriteFrame, RadioIdFrame>;
+using FrameV = std::variant<BatterySensorFrame, LinkStatisticsFrame, GpsFrame, FlightModeFrame, RcChannelsFrame, PingFrame, DeviceInfoFrame, ParameterSettingsEntryFrame, ParameterReadFrame, ParameterWriteFrame, RadioIdFrame>;
 
 constexpr FrameV GetFrame(std::span<u8> data, FrameType type) {
     return [&]<size_t... Is>(std::index_sequence<Is...>) -> FrameV {

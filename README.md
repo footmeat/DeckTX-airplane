@@ -1,3 +1,22 @@
+### DeckTX airplane build
+
+This is a fork of [DeckTX](https://github.com/PixelyIon/DeckTX) by Mark Collins, adapted for flying a fixed-wing RC plane from a Steam Deck or a Windows PC through an ExpressLRS TX module:
+
+- **Airplane throttle:** right trigger only, held at zero until armed with L1 / LB.
+- **Preview mode:** check the controls with no TX module attached.
+- **FPV video** from a USB video receiver or capture card, with a status and controls overlay.
+- **Plane GPS** (with an INAV or ArduPilot flight controller): flight mode, distance and arrow home, height with a 400 ft warning, and a saved last known location with a map link and QR code.
+- **Windows build** alongside the Steam Deck one.
+- **Self-updating:** the app checks the `updates` branch of this repository and installs new versions with one click (verified by size and SHA-256, never while connected to the TX module).
+
+Downloads and the latest version live on the [`updates` branch](https://github.com/footmeat/DeckTX-airplane/tree/updates). User guides: [`packaging/steamdeck/README.txt`](packaging/steamdeck/README.txt) and [`packaging/windows/README.txt`](packaging/windows/README.txt).
+
+Building: `cmake -B build -G Ninja && ninja -C build` (Linux), or with `-DCMAKE_TOOLCHAIN_FILE=cmake/mingw-w64-toolchain.cmake` for Windows from Linux. Publishing an update: `tools/make_update_manifest.py` (see the comment at its top).
+
+The original project's description follows.
+
+---
+
 ### DeckTX
 
 #### Description
