@@ -8,6 +8,7 @@
 #include <utility>
 #include <string>
 
+#include "controls_mapping.h"
 #include "sensitivity.h"
 
 struct Settings {
@@ -20,6 +21,7 @@ struct Settings {
     int mapZoom{15};
     double mapLatitude{}, mapLongitude{}; //!< Where the map was last looking, 0,0 when never opened.
     Sensitivity sensitivity; //!< How the sticks and trigger move the controls.
+    mapping::ControlMapping mapping; //!< Which button or stick does what.
 
     bool operator==(const Settings&) const = default;
 
@@ -69,6 +71,21 @@ struct Settings {
                 file >> sensitivity.throttleLimit;
             else if (key == "throttleExpo")
                 file >> sensitivity.throttleExpo;
+            else if (key == "lowRate")
+                file >> sensitivity.lowRate;
+            else if (key == "lowExpo")
+                file >> sensitivity.lowExpo;
+            else if (key.starts_with("bind")) {
+                // bind<Function> <type> <index> <inverted> <hold>
+                int type{}, index{};
+                bool inverted{}, hold{};
+                file >> type >> index >> inverted >> hold;
+                for (size_t i{}; i < mapping::Functions.size(); i++)
+                    if (key.substr(4) == mapping::Functions[i].key && type >= 0 && type <= 2) {
+                        mapping.bindings[i] = {static_cast<mapping::Binding::Type>(type), index, inverted};
+                        mapping.hold[i] = hold;
+                    }
+            }
             else
                 file.ignore(1024, '\n'); // A setting from a newer version.
             if (!file)
@@ -79,6 +96,7 @@ struct Settings {
         if (mapZoom < 3 || mapZoom > 19)
             mapZoom = 15;
         sensitivity.Clamp();
+        mapping.Validate();
     }
 
     void Save(const std::filesystem::path& path) const {
@@ -97,6 +115,9 @@ struct Settings {
             for (const auto& [name, axis] : {std::pair{"roll", &sensitivity.roll}, std::pair{"pitch", &sensitivity.pitch}, std::pair{"yaw", &sensitivity.yaw}})
                 file << name << "Rate " << axis->rate << "\n" << name << "Expo " << axis->expo << "\n" << name << "Reverse " << axis->reverse << "\n";
             file << "stickDeadzone " << sensitivity.deadzone << "\nthrottleLimit " << sensitivity.throttleLimit << "\nthrottleExpo " << sensitivity.throttleExpo << "\n";
+            file << "lowRate " << sensitivity.lowRate << "\nlowExpo " << sensitivity.lowExpo << "\n";
+            for (size_t i{}; i < mapping::Functions.size(); i++)
+                file << "bind" << mapping::Functions[i].key << " " << static_cast<int>(mapping.bindings[i].type) << " " << mapping.bindings[i].index << " " << mapping.bindings[i].inverted << " " << mapping.hold[i] << "\n";
             if (!file)
                 return;
         }

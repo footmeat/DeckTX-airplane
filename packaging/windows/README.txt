@@ -1,15 +1,17 @@
-DeckTX for Windows - airplane build (version 13)
+DeckTX for Windows - airplane build (version 14)
 ================================================
 
-This is the same airplane build of DeckTX you run on the Steam Deck (version 13),
+This is the same airplane build of DeckTX you run on the Steam Deck (version 14),
 ported to Windows 10 and 11 (64-bit). It flies the plane with a game controller
 through your ELRS TX module, and shows FPV video from a USB video receiver or
 capture card.
 
-What's new in version 13
+What's new in version 14
 ------------------------
-  Stick sensitivity settings: rate, expo and reverse for each control, a throttle limit,
-  the stick dead zone, and presets. See "Stick sensitivity" below.
+  Every control can be moved to another button or stick, and there's a low-rates
+  switch on LS/L3 (left stick click). See "Control mapping and low rates" below.
+  Version 13 added stick sensitivity settings: rate, expo, reverse, throttle limit,
+  dead zone and presets.
   Version 12 added a mini map in the corner of the FPV view.
   Version 11 added the live map, with maps you can save at home for a field with no
   internet, and flight instruments (horizon, heading, speed and height) on the FPV view.
@@ -33,6 +35,8 @@ Game controller
   If Steam is open, its desktop controller settings can turn the controller into a
   mouse. If the sticks move the mouse pointer, close Steam while flying.
 
+  The usual buttons (see "Control mapping" below to change them):
+
   Xbox button       PlayStation      Does
   ---------------   --------------   -----------------------------------------
   Right stick L/R   Right stick L/R  CH1 Roll (ailerons)
@@ -46,6 +50,7 @@ Game controller
   Y                 Triangle         FPV video view on/off (not sent to the plane)
   X                 Square           Controls overlay on/off in the FPV view (not sent)
   B                 Circle           Map on/off (not sent to the plane)
+  LS (click)        L3               Low rates on/off (not sent to the plane)
 
   The throttle stays at minimum until you press LB/L1 to arm it. Connecting or
   disconnecting always disarms it. With no TX module connected you're in preview
@@ -83,6 +88,33 @@ FPV video
       "Let desktop apps access your camera".
     - Only one app can use a camera at a time. Close the Camera app, Teams, Zoom,
       OBS or Discord.
+
+Control mapping and low rates (version 14)
+------------------------------------------
+  Every control can go on a different button or stick. Click "Control mapping" in the
+  Controls card, click a control, then press the button or move the stick you want for it
+  (for a stick, move it the way that should give right, up or more throttle). It waits 8
+  seconds, and pressing it to assign it doesn't switch anything.
+    - Each button or stick does one thing: taking one for a control frees it from the
+      control that had it, and the screen says which. Any control can also be left with
+      nothing, with the X beside it.
+    - Stick layout: Mode 2 (roll and pitch on the right stick, the default) or Mode 1
+      (pitch and yaw on the left stick, roll on the right).
+    - The throttle can be either trigger, or a stick pushed up (let go = motor off).
+    - Aux 2-4 and low rates can toggle (press on, press again off) or work only while
+      held. Arm always toggles.
+    - A stick pushed one way can be a button too, like the left stick pushed up.
+    - The app's own buttons (FPV view, controls overlay, map) can move too; the labels
+      on screen, like "Map (B)", follow.
+    - The "Checks" box warns about anything left without a button, like the throttle.
+  Changes are kept between runs, and locked while the throttle is armed. "Reset to
+  defaults" puts every control back on its usual button. Check every control on the
+  bench, propeller off, after changing them.
+
+  Low rates: press LS/L3 (the left stick, pushed in) to switch to low rates, and again to
+  switch back. While on, roll, pitch and yaw use the low rate and expo set in Stick
+  sensitivity (50% and 30% to start), and "LOW RATES" shows at the top of the screen and
+  in the FPV view. Handy for a calm first flight, or to settle the plane in wind.
 
 Stick sensitivity (version 13)
 ------------------------------

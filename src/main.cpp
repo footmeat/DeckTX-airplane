@@ -45,14 +45,23 @@ constexpr const char* PlugVideoShort{"No video receiver found - plug it into the
 constexpr const char* PlugVideoLong{"No video receiver detected. Plug a UVC video receiver or capture card into the Deck's hub."};
 #endif
 
-// Button names in hints, as printed on the controller each platform is usually used with.
-#ifdef _WIN32
-#define ArmButton "LB"
-#define ThrottleTrigger "RT"
-#else
-#define ArmButton "L1"
-#define ThrottleTrigger "R2"
-#endif
+/**
+ * @brief The short name of the button or stick each function is on, like "B" or "R2", updated every frame from the
+ * control mapping, for labels like "Map (B)". Empty when a function has nothing.
+ */
+inline std::array<std::string, mapping::FunctionCount> KeyLabels;
+
+static const std::string& Key(mapping::Function function) {
+    return KeyLabels[static_cast<size_t>(function)];
+}
+
+/**
+ * @return The text with its button in brackets, like "Map (B)", or just the text when the function has no button.
+ */
+static std::string WithKey(std::string_view text, mapping::Function function) {
+    const std::string& key{Key(function)};
+    return key.empty() ? std::string{text} : fmt::format("{} ({})", text, key);
+}
 
 /**
  * @brief Reads the Steam Deck's controls and turns them into RC channels. Update() runs every frame whatever is on
@@ -78,21 +87,39 @@ static std::string SensitivitySummary(const Sensitivity& sensitivity) {
     return text;
 }
 
+/**
+ * @return A short description of the control mapping, like "Mode 2, usual buttons".
+ */
+static std::string MappingSummary(const mapping::ControlMapping& controlMapping) {
+    const int layout{controlMapping.Layout()};
+    std::string text{layout ? fmt::format("Mode {} sticks", layout) : std::string{"Custom sticks"}};
+    const mapping::ControlMapping defaults;
+    const bool usualButtons{std::equal(controlMapping.bindings.begin() + 3, controlMapping.bindings.end(), defaults.bindings.begin() + 3) && controlMapping.hold == defaults.hold};
+    text += usualButtons ? ", usual buttons" : ", custom buttons";
+    if (controlMapping[mapping::Function::Arm].type == mapping::Binding::Type::None)
+        text += " · no arm button";
+    if (controlMapping[mapping::Function::Throttle].type == mapping::Binding::Type::None)
+        text += " · no throttle";
+    return text;
+}
+
 class Controls {
   private:
     SDL_Gamepad* gamepad{};
     SDL_JoystickID joystickId{};
-    struct ButtonState {
-        bool pressed{}; //!< Whether the button is currently pressed, this is necessary to track releases for toggling.
-        bool toggled{}; //!< Turns true when the button is pressed and false when it is pressed again.
-    };
-    std::array<ButtonState, SDL_GAMEPAD_BUTTON_MAX> buttonStates{};
+    SDL_GamepadType gamepadType{SDL_GAMEPAD_TYPE_STANDARD};
+    mapping::RawState raw; //!< The controller as read by the latest Update().
+    std::array<bool, mapping::FunctionCount> functionHeld{}; //!< Each switch's or action's input is held down.
+    std::array<bool, mapping::FunctionCount> functionToggled{}; //!< Each toggling switch is on.
+    std::array<bool, mapping::FunctionCount> holdMode{}; //!< Each switch is on only while held, from the mapping.
+    bool suppressFunctions{}; //!< Presses don't do anything, while a new button is being assigned.
     bool showJoystickData{}; //!< Whether to show the joystick input data.
     std::optional<crsf::RcChannelsData> channels{}; //!< The channels from the latest Update(), empty without a gamepad.
-    bool fpvTogglePressed{}; //!< Set when the FPV view button (Y) is pressed, cleared by TakeFpvTogglePress().
-    bool overlayTogglePressed{}; //!< Set when the controls overlay button (X) is pressed, cleared by TakeOverlayTogglePress().
-    bool mapTogglePressed{}; //!< Set when the map button (B) is pressed, cleared by TakeMapTogglePress().
+    bool fpvTogglePressed{}; //!< Set when the FPV view button is pressed, cleared by TakeFpvTogglePress().
+    bool overlayTogglePressed{}; //!< Set when the controls overlay button is pressed, cleared by TakeOverlayTogglePress().
+    bool mapTogglePressed{}; //!< Set when the map button is pressed, cleared by TakeMapTogglePress().
     std::array<float, 4> inputs{}; //!< See Inputs().
+    bool lowRates{}; //!< Low rates are on.
 
   public:
     static constexpr u16 CrsfChannelMin{172 + 5}, CrsfChannelMid{992}, CrsfChannelMax{1811 - 5}, CrsfChannelDiff{CrsfChannelMax - CrsfChannelMin};
@@ -101,16 +128,59 @@ class Controls {
      * @brief Clears every toggle, which also disarms the throttle. Done whenever a link starts or stops.
      */
     void ResetToggles() {
-        for (ButtonState& state : buttonStates)
-            state.toggled = false;
+        functionToggled = {};
     }
 
     bool HasGamepad() const {
         return gamepad != nullptr;
     }
 
+    SDL_GamepadType GamepadType() const {
+        return gamepadType;
+    }
+
     bool Armed() const {
-        return buttonStates[SDL_GAMEPAD_BUTTON_LEFT_SHOULDER].toggled;
+        return functionToggled[static_cast<size_t>(mapping::Function::Arm)];
+    }
+
+    /**
+     * @return Whether a switch (arm, Aux 2-4, low rates) is on: toggled on, or held for one set to work while held.
+     */
+    bool SwitchOn(mapping::Function function) const {
+        const size_t index{static_cast<size_t>(function)};
+        return holdMode[index] ? functionHeld[index] && !suppressFunctions : functionToggled[index];
+    }
+
+    bool LowRates() const {
+        return lowRates;
+    }
+
+    /**
+     * @return Whether a function's button is held down now (also while assigning, when it does nothing).
+     */
+    bool FunctionHeld(mapping::Function function) const {
+        return functionHeld[static_cast<size_t>(function)];
+    }
+
+    /**
+     * @return The controller's buttons and axes from the latest Update(), for assigning them.
+     */
+    const mapping::RawState& Raw() const {
+        return raw;
+    }
+
+    /**
+     * @return Whether any button is held or any stick or trigger is away from rest.
+     */
+    bool AnyInputActive() const {
+        return std::ranges::any_of(raw.buttons, [](bool held) { return held; }) || std::ranges::any_of(raw.axes, [](float value) { return std::abs(value) > 0.3f; });
+    }
+
+    /**
+     * @brief While set, presses don't toggle switches or open views, so a button can be pressed to assign it.
+     */
+    void SuppressFunctions(bool suppress) {
+        suppressFunctions = suppress;
     }
 
     const std::optional<crsf::RcChannelsData>& Channels() const {
@@ -160,9 +230,10 @@ class Controls {
     }
 
     /**
-     * @brief Reads the gamepad and computes the channels, through the sensitivity settings.
+     * @brief Reads the gamepad and computes the channels, through the control mapping and the sensitivity settings.
      */
-    const std::optional<crsf::RcChannelsData>& Update(const Sensitivity& sensitivity) {
+    const std::optional<crsf::RcChannelsData>& Update(const Sensitivity& sensitivity, const mapping::ControlMapping& controlMapping) {
+        using mapping::Function;
         SDL_LockJoysticks();
         SCOPE_EXIT(SDL_UnlockJoysticks());
 
@@ -186,77 +257,94 @@ class Controls {
                 gamepad = SDL_OpenGamepad(joystickId);
                 if (gamepad != nullptr) {
                     fmt::print("Opened gamepad: {}\n", SDL_GetGamepadName(gamepad));
-                    buttonStates = {};
+                    gamepadType = SDL_GetGamepadType(gamepad);
+                    functionHeld = {};
+                    functionToggled = {};
                 } else {
                     fmt::print("Failed to open gamepad: {}\n", SDL_GetError());
                 }
             }
         }
 
-        channels.reset();
-        if (!gamepad)
-            return channels;
-
-        bool fpvButtonWasPressed{buttonStates[SDL_GAMEPAD_BUTTON_NORTH].pressed};
-        bool overlayButtonWasPressed{buttonStates[SDL_GAMEPAD_BUTTON_WEST].pressed};
-        bool mapButtonWasPressed{buttonStates[SDL_GAMEPAD_BUTTON_EAST].pressed};
-        for (size_t i{}; i < buttonStates.size(); i++) {
-            bool pressed{static_cast<bool>(SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(i)))};
-            ButtonState& buttonState{buttonStates[i]};
-            if (pressed && !buttonState.pressed) {
-                buttonState.pressed = true;
-                buttonState.toggled = !buttonState.toggled;
-            } else if (!pressed && buttonState.pressed) {
-                buttonState.pressed = false;
-            }
+        // Labels for the buttons each function is on.
+        for (int i{}; i < mapping::FunctionCount; i++) {
+            const auto function{static_cast<Function>(i)};
+            KeyLabels[static_cast<size_t>(i)] = mapping::InputName(controlMapping[function], mapping::Info(function).kind, gamepadType, true);
+            holdMode[static_cast<size_t>(i)] = controlMapping.Hold(function);
         }
-        if (buttonStates[SDL_GAMEPAD_BUTTON_NORTH].pressed && !fpvButtonWasPressed)
-            fpvTogglePressed = true;
-        if (buttonStates[SDL_GAMEPAD_BUTTON_WEST].pressed && !overlayButtonWasPressed)
-            overlayTogglePressed = true;
-        if (buttonStates[SDL_GAMEPAD_BUTTON_EAST].pressed && !mapButtonWasPressed)
-            mapTogglePressed = true;
 
+        channels.reset();
+        if (!gamepad) {
+            raw = {};
+            return channels;
+        }
+
+        // The controller: buttons, sticks from -1 to 1 and triggers from 0 to 1.
         constexpr i32 TriggerDeadzone{100};
+        for (size_t i{}; i < raw.buttons.size(); i++)
+            raw.buttons[i] = SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(i));
+        for (size_t i{}; i < raw.axes.size(); i++) {
+            const i32 value{SDL_GetGamepadAxis(gamepad, static_cast<SDL_GamepadAxis>(i))};
+            if (i == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || i == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
+                raw.axes[i] = value < TriggerDeadzone ? 0.0f : std::min(static_cast<float>(value) / INT16_MAX, 1.0f);
+            else
+                raw.axes[i] = std::clamp(static_cast<float>(value) / INT16_MAX, -1.0f, 1.0f);
+        }
 
-        // Each axis from -1 to 1 (the trigger from 0 to 1), with up on the stick positive.
-        auto stick{[&](SDL_GamepadAxis axis, bool upIsNegative = false) {
-            const float value{std::max(static_cast<float>(SDL_GetGamepadAxis(gamepad, axis)) / INT16_MAX, -1.0f)};
-            return upIsNegative ? -value : value;
-        }};
-        auto trigger{[&](SDL_GamepadAxis axis) {
-            const i32 value{SDL_GetGamepadAxis(gamepad, axis)};
-            return value < TriggerDeadzone ? 0.0f : std::min(static_cast<float>(value) / INT16_MAX, 1.0f);
-        }};
-        inputs = {stick(SDL_GAMEPAD_AXIS_RIGHTX), stick(SDL_GAMEPAD_AXIS_RIGHTY, true), trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), stick(SDL_GAMEPAD_AXIS_LEFTX)};
+        // Switches toggle (or follow the button, for one held), actions happen once per press.
+        for (int i{}; i < mapping::FunctionCount; i++) {
+            const auto function{static_cast<Function>(i)};
+            const mapping::Kind kind{mapping::Info(function).kind};
+            if (kind != mapping::Kind::Switch && kind != mapping::Kind::Action)
+                continue;
+            const size_t index{static_cast<size_t>(i)};
+            const bool held{mapping::Pressed(controlMapping[function], raw, functionHeld[index])};
+            const bool pressed{held && !functionHeld[index]};
+            functionHeld[index] = held;
+            if (!pressed || suppressFunctions)
+                continue;
+            if (kind == mapping::Kind::Switch && !holdMode[index])
+                functionToggled[index] = !functionToggled[index];
+            else if (function == Function::FpvView)
+                fpvTogglePressed = true;
+            else if (function == Function::ControlsOverlay)
+                overlayTogglePressed = true;
+            else if (function == Function::Map)
+                mapTogglePressed = true;
+        }
+        lowRates = SwitchOn(Function::LowRates);
+
+        // The flight controls, with right and up positive.
+        auto stick{[&](Function function) { return std::clamp(mapping::AxisValue(controlMapping[function], raw), -1.0f, 1.0f); }};
+        float throttleInput{std::clamp(mapping::AxisValue(controlMapping[Function::Throttle], raw), 0.0f, 1.0f)};
+        if (controlMapping[Function::Throttle].IsStickAxis())
+            throttleInput = ApplyDeadzone(throttleInput, sensitivity.deadzone); // A stick rests near the middle.
+        inputs = {stick(Function::Roll), stick(Function::Pitch), throttleInput, stick(Function::Yaw)};
 
         // Through the sensitivity settings and onto the CRSF range.
         auto centered{[&](float output) -> u16 {
             const long value{std::lround(CrsfChannelMin + (output + 1.0f) / 2.0f * CrsfChannelDiff)};
             return static_cast<u16>(std::clamp<long>(value, CrsfChannelMin, CrsfChannelMax));
         }};
-        /* Airplane throttle (patched): the right trigger alone drives the throttle, so releasing it is
+        /* Airplane throttle (patched): the throttle trigger alone drives the throttle, so releasing it is
          * motor off rather than the stock behaviour of resting at half throttle. The throttle is also
-         * held at minimum unless it has been armed by toggling the left shoulder button (L1).
+         * held at minimum unless it has been armed with the arm button.
          */
         auto throttle{[&](float output) -> u16 {
             const long value{std::lround(CrsfChannelMin + output * CrsfChannelDiff)};
             return static_cast<u16>(std::clamp<long>(value, CrsfChannelMin, CrsfChannelMax));
         }};
-
-        auto getButtonToggle{[&](int button) -> u16 {
-            return buttonStates[button].toggled ? CrsfChannelMid : CrsfChannelMin;
-        }};
+        auto switchValue{[&](Function function) -> u16 { return SwitchOn(function) ? CrsfChannelMid : CrsfChannelMin; }};
 
         crsf::RcChannelsData crsfChannels{};
-        crsfChannels.set(0, centered(StickOutput(inputs[0], sensitivity.roll, sensitivity.deadzone)));
-        crsfChannels.set(1, centered(StickOutput(inputs[1], sensitivity.pitch, sensitivity.deadzone)));
+        crsfChannels.set(0, centered(StickOutput(inputs[0], sensitivity.Effective(sensitivity.roll, lowRates), sensitivity.deadzone)));
+        crsfChannels.set(1, centered(StickOutput(inputs[1], sensitivity.Effective(sensitivity.pitch, lowRates), sensitivity.deadzone)));
         crsfChannels.set(2, Armed() ? throttle(ThrottleOutput(inputs[2], sensitivity)) : CrsfChannelMin);
-        crsfChannels.set(3, centered(StickOutput(inputs[3], sensitivity.yaw, sensitivity.deadzone)));
-        crsfChannels.set(4, getButtonToggle(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER));
-        crsfChannels.set(5, getButtonToggle(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER));
-        crsfChannels.set(6, getButtonToggle(SDL_GAMEPAD_BUTTON_START));
-        crsfChannels.set(7, getButtonToggle(SDL_GAMEPAD_BUTTON_BACK));
+        crsfChannels.set(3, centered(StickOutput(inputs[3], sensitivity.Effective(sensitivity.yaw, lowRates), sensitivity.deadzone)));
+        crsfChannels.set(4, switchValue(Function::Arm));
+        crsfChannels.set(5, switchValue(Function::Aux2));
+        crsfChannels.set(6, switchValue(Function::Aux3));
+        crsfChannels.set(7, switchValue(Function::Aux4));
         channels = crsfChannels;
         return channels;
     }
@@ -346,8 +434,9 @@ class Controls {
      */
     /**
      * @param openSensitivity Set when the stick sensitivity settings should open.
+     * @param openMapping Set when the control mapping screen should open.
      */
-    void DrawUi(const Sensitivity& sensitivity, bool& openSensitivity) {
+    void DrawUi(const Sensitivity& sensitivity, const mapping::ControlMapping& controlMapping, bool& openSensitivity, bool& openMapping) {
         using namespace ui::color;
         const float scale{ui::Scale()};
         ui::BeginCard("controls", ICON_GAMEPAD, "Controls");
@@ -389,9 +478,11 @@ class Controls {
                 std::string headline{armed ? fmt::format(ICON_LOCK_OPEN "  THROTTLE ARMED  {}%", static_cast<int>(Throttle() * 100.0f + 0.5f)) : std::string{ICON_LOCK "  THROTTLE SAFE"}};
                 draw->AddText(ImVec2(topLeft.x + 14 * scale, textY), U32(tone), headline.c_str());
                 ImGui::PopFont();
-                const char* hint{armed ? ThrottleTrigger " controls the motor  ·  " ArmButton " to disarm" : "Motor held off  ·  press " ArmButton " to arm"};
-                const ImVec2 hintSize{ImGui::CalcTextSize(hint)};
-                draw->AddText(ImVec2(topLeft.x + width - hintSize.x - 14 * scale, topLeft.y + (height - hintSize.y) / 2), U32(TextDim), hint);
+                using mapping::Function;
+                const std::string hint{armed ? fmt::format("{} controls the motor  ·  {} to disarm", Key(Function::Throttle).empty() ? std::string{"Nothing"} : Key(Function::Throttle), Key(Function::Arm))
+                                             : Key(Function::Arm).empty() ? std::string{"Motor held off  ·  no arm button set"} : fmt::format("Motor held off  ·  press {} to arm", Key(Function::Arm))};
+                const ImVec2 hintSize{ImGui::CalcTextSize(hint.c_str())};
+                draw->AddText(ImVec2(topLeft.x + width - hintSize.x - 14 * scale, topLeft.y + (height - hintSize.y) / 2), U32(TextDim), hint.c_str());
                 ImGui::Dummy(ImVec2(width, height));
             }
 
@@ -441,9 +532,9 @@ class Controls {
                     ui::ChannelBar(fmt::format("Axis {}", i).c_str(), value, true, Cyan, fmt::format("{}", signedValue).c_str());
                 }
                 std::string pressed;
-                for (int i{}; i < static_cast<int>(buttonStates.size()); i++)
-                    if (buttonStates[i].pressed || buttonStates[i].toggled)
-                        pressed += fmt::format("{}{}{}  ", i, buttonStates[i].pressed ? " down" : "", buttonStates[i].toggled ? " on" : "");
+                for (int i{}; i < static_cast<int>(raw.buttons.size()); i++)
+                    if (raw.buttons[static_cast<size_t>(i)])
+                        pressed += fmt::format("{} ({})  ", mapping::ButtonName(i, gamepadType), i);
                 ui::Hint("Buttons: %s", pressed.empty() ? "none" : pressed.c_str());
             }
         } else {
@@ -451,14 +542,20 @@ class Controls {
             ui::Hint("Plug in or pair a controller. Its sticks and buttons show up here, so you can check them before flying.");
         }
 
-        // Stick sensitivity: what's set, and the button to change it.
+        // Stick sensitivity and control mapping: what's set, and the buttons to change them.
         ImGui::Dummy(ImVec2(0, 2 * scale));
         if (ImGui::Button(ICON_SLIDERS "  Stick sensitivity"))
             openSensitivity = true;
-        ImGui::SameLine(0, 12 * scale);
-        ImGui::AlignTextToFramePadding();
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_GAMEPAD "  Control mapping"))
+            openMapping = true;
+        if (lowRates) {
+            ImGui::SameLine(0, 12 * scale);
+            ui::Pill("LOW RATES", Amber, true);
+        }
         ImGui::PushTextWrapPos(0.0f);
         ImGui::TextColored(TextDim, "%s", SensitivitySummary(sensitivity).c_str());
+        ImGui::TextColored(TextDim, "%s", MappingSummary(controlMapping).c_str());
         ImGui::PopTextWrapPos();
 
         ui::EndCard();
@@ -1279,7 +1376,7 @@ static void DrawFpvNavigation(const nav::PlaneTracker& tracker, const std::optio
             if (tracker.LastFix()) {
                 if (tracker.Home())
                     ImGui::Text("Last seen %s %s of home", nav::FormatDistance(*tracker.DistanceFromHome()).c_str(), nav::CompassPoint(*tracker.BearingFromHome()));
-                ImGui::TextColored(TextDim, "%s - location in the panel (Y)", nav::FormatAgo(tracker.LastFixAge()).c_str());
+                ImGui::TextColored(TextDim, "%s - %s", nav::FormatAgo(tracker.LastFixAge()).c_str(), WithKey("location in the panel", mapping::Function::FpvView).c_str());
             }
             ImGui::PushFont(ui::fonts.hud);
         } else if (tracker.GpsSeen()) {
@@ -1383,6 +1480,10 @@ static void DrawStatusPanel(const Controls& controls, const std::optional<ElrsMa
             ui::IconText(ICON_LOCK_OPEN, ui::color::Red, "ARMED  %d%%", static_cast<int>(controls.Throttle() * 100.0f + 0.5f));
         else
             ui::IconText(ICON_LOCK, ui::color::Green, "SAFE");
+        if (controls.LowRates()) {
+            ImGui::SameLine(0, 18 * uiScale);
+            ImGui::TextColored(ui::color::Amber, "LOW RATES");
+        }
 
         if (hud) {
             ImGui::TextColored(ui::color::TextDim, ICON_SIGNAL);
@@ -1401,8 +1502,8 @@ static void DrawStatusPanel(const Controls& controls, const std::optional<ElrsMa
             ImGui::PopFont();
             ImGui::TextColored(ui::color::TextDim, "The plane gets no controls");
         }
-        if (!controls.Armed() && controls.HasGamepad())
-            ImGui::TextColored(ui::color::TextDim, "Press " ArmButton " to arm");
+        if (!controls.Armed() && controls.HasGamepad() && !Key(mapping::Function::Arm).empty())
+            ImGui::TextColored(ui::color::TextDim, "Press %s to arm", Key(mapping::Function::Arm).c_str());
     }
     ImGui::End();
 }
@@ -1497,7 +1598,7 @@ static bool PercentSlider(const char* label, int* value, int min, int max, float
  * limit and expo, and the stick dead zone, each with its response curve and the stick's position on it. Changes apply
  * at once; they're locked while the throttle is armed.
  */
-static void DrawSensitivityView(Sensitivity& sensitivity, const Controls& controls, const ImGuiViewport* viewport, bool& close) {
+static void DrawSensitivityView(Sensitivity& sensitivity, const mapping::ControlMapping& controlMapping, const Controls& controls, const ImGuiViewport* viewport, bool& close) {
     using namespace ui::color;
     const float scale{ui::Scale()};
     const bool armed{controls.Armed()};
@@ -1517,10 +1618,10 @@ static void DrawSensitivityView(Sensitivity& sensitivity, const Controls& contro
     ImGui::TextUnformatted("Stick sensitivity");
     ImGui::PopFont();
     {
-        const char* done{ICON_CHECK "  Done (B)"};
+        const std::string done{WithKey(ICON_CHECK "  Done", mapping::Function::Map) + "###done"};
         const char* reset{ICON_ROTATE "  Reset to defaults"};
         const float padding{ImGui::GetStyle().FramePadding.x * 2};
-        const float doneWidth{ImGui::CalcTextSize(done).x + padding}, resetWidth{ImGui::CalcTextSize(reset).x + padding};
+        const float doneWidth{ImGui::CalcTextSize(done.c_str(), nullptr, true).x + padding}, resetWidth{ImGui::CalcTextSize(reset).x + padding};
         ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - doneWidth - resetWidth - 10 * scale);
         ImGui::BeginDisabled(armed);
         // Back to the defaults, after asking.
@@ -1540,13 +1641,13 @@ static void DrawSensitivityView(Sensitivity& sensitivity, const Controls& contro
         }
         ImGui::EndDisabled();
         ImGui::SameLine(0, 10 * scale);
-        if (ui::PrimaryButton(done))
+        if (ui::PrimaryButton(done.c_str()))
             close = true;
     }
 
     if (armed) {
         ImGui::PushFont(ui::fonts.bold);
-        ui::IconText(ICON_LOCK_OPEN, Red, "Throttle armed: disarm (" ArmButton ") to change sensitivity");
+        ui::IconText(ICON_LOCK_OPEN, Red, "%s", WithKey("Throttle armed: disarm", mapping::Function::Arm).append(" to change sensitivity").c_str());
         ImGui::PopFont();
     } else {
         ui::Hint("Rate is how far the controls move at full stick. Expo makes small stick movements gentler and keeps the full throw. Changes are sent to the plane right away.");
@@ -1575,9 +1676,11 @@ static void DrawSensitivityView(Sensitivity& sensitivity, const Controls& contro
     const float labelWidth{64 * scale};
 
     auto percent{[](float value) { return static_cast<int>(std::lround(value * 100.0f)); }};
-    auto axisCard{[&](const char* id, const char* icon, const char* title, const char* where, AxisSensitivity& axis, int input) {
-        ui::BeginCard(id, icon, title, where);
-        auto curve{[&](float x) { return StickOutput(x, axis, sensitivity.deadzone); }};
+    const bool lowRates{controls.LowRates()};
+    auto axisCard{[&](const char* id, const char* icon, const char* title, mapping::Function function, AxisSensitivity& axis, int input) {
+        const std::string where{mapping::InputName(controlMapping[function], mapping::Kind::Stick, controls.GamepadType())};
+        ui::BeginCard(id, icon, title, where.c_str());
+        auto curve{[&](float x) { return StickOutput(x, sensitivity.Effective(axis, lowRates), sensitivity.deadzone); }};
         const float stick{inputs[input]};
         DrawResponseCurve(curveSide, true, curve, static_cast<float>(sensitivity.deadzone) / 100.0f, live ? std::optional{std::pair{stick, curve(stick)}} : std::nullopt);
         ImGui::SameLine(0, 16 * scale);
@@ -1585,7 +1688,9 @@ static void DrawSensitivityView(Sensitivity& sensitivity, const Controls& contro
         PercentSlider("Rate", &axis.rate, Sensitivity::MinRate, Sensitivity::MaxRate, labelWidth);
         PercentSlider("Expo", &axis.expo, 0, Sensitivity::MaxExpo, labelWidth);
         ui::Checkbox(fmt::format("Reverse##{}", id).c_str(), &axis.reverse);
-        if (axis.reverse)
+        if (lowRates)
+            ImGui::TextColored(Amber, "Low rates on: %d%% rate, %d%% expo", sensitivity.lowRate, sensitivity.lowExpo);
+        else if (axis.reverse)
             ImGui::TextColored(Amber, ICON_WARNING "  Reversed: check it moves the right way");
         else if (live)
             ImGui::TextColored(TextDim, "Stick %+d%%  " ICON_ARROW_RIGHT "  sends %+d%%", percent(stick), percent(curve(stick)));
@@ -1595,7 +1700,7 @@ static void DrawSensitivityView(Sensitivity& sensitivity, const Controls& contro
         ui::EndCard();
     }};
     auto throttleCard{[&] {
-        ui::BeginCard("sens throttle", ICON_GAUGE, "Throttle", ThrottleTrigger " trigger");
+        ui::BeginCard("sens throttle", ICON_GAUGE, "Throttle", Key(mapping::Function::Throttle).empty() ? "not set" : Key(mapping::Function::Throttle).c_str());
         auto curve{[&](float x) { return ThrottleOutput(x, sensitivity); }};
         const float trigger{inputs[2]};
         DrawResponseCurve(curveSide, false, curve, 0.0f, live ? std::optional{std::pair{trigger, curve(trigger)}} : std::nullopt);
@@ -1609,6 +1714,20 @@ static void DrawSensitivityView(Sensitivity& sensitivity, const Controls& contro
         ImGui::EndGroup();
         ui::EndCard();
     }};
+    auto lowRatesCard{[&] {
+        const std::string& key{Key(mapping::Function::LowRates)};
+        const std::string how{key.empty() ? std::string{"no button set"} : fmt::format("{} {}  ·  {}", controlMapping.Hold(mapping::Function::LowRates) ? "hold" : "press", key, lowRates ? "on now" : "off")};
+        ui::BeginCard("sens low rates", ICON_GAUGE, "Low rates", how.c_str());
+        const float half{(ImGui::GetContentRegionAvail().x - 20 * scale) / 2};
+        ImGui::BeginChild("low rate", ImVec2(half, ImGui::GetFrameHeight() + 20 * scale), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        PercentSlider("Rate", &sensitivity.lowRate, Sensitivity::MinRate, Sensitivity::MaxRate, labelWidth);
+        ImGui::EndChild();
+        ImGui::SameLine(0, 20 * scale);
+        ImGui::BeginChild("low expo", ImVec2(half, ImGui::GetFrameHeight() + 20 * scale), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar);
+        PercentSlider("Expo", &sensitivity.lowExpo, 0, Sensitivity::MaxExpo, labelWidth);
+        ImGui::EndChild();
+        ui::EndCard();
+    }};
     auto deadzoneCard{[&] {
         ui::BeginCard("sens deadzone", ICON_CROSSHAIRS, "Stick dead zone");
         PercentSlider("Size", &sensitivity.deadzone, 0, Sensitivity::MaxDeadzone, labelWidth);
@@ -1617,10 +1736,11 @@ static void DrawSensitivityView(Sensitivity& sensitivity, const Controls& contro
     }};
 
     ImGui::BeginChild("sensitivity left", ImVec2(columnWidth, 0), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoBackground);
-    axisCard("sens roll", ICON_PLANE, "Roll", "Right stick left/right", sensitivity.roll, 0);
-    axisCard("sens pitch", ICON_PLANE, "Pitch", "Right stick up/down", sensitivity.pitch, 1);
+    axisCard("sens roll", ICON_PLANE, "Roll", mapping::Function::Roll, sensitivity.roll, 0);
+    axisCard("sens pitch", ICON_PLANE, "Pitch", mapping::Function::Pitch, sensitivity.pitch, 1);
+    lowRatesCard();
     if (!twoColumns) {
-        axisCard("sens yaw", ICON_PLANE, "Yaw (rudder)", "Left stick left/right", sensitivity.yaw, 3);
+        axisCard("sens yaw", ICON_PLANE, "Yaw (rudder)", mapping::Function::Yaw, sensitivity.yaw, 3);
         throttleCard();
         deadzoneCard();
     }
@@ -1628,12 +1748,294 @@ static void DrawSensitivityView(Sensitivity& sensitivity, const Controls& contro
     if (twoColumns) {
         ImGui::SameLine(0, gutter);
         ImGui::BeginChild("sensitivity right", ImVec2(columnWidth, 0), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoBackground);
-        axisCard("sens yaw", ICON_PLANE, "Yaw (rudder)", "Left stick left/right", sensitivity.yaw, 3);
+        axisCard("sens yaw", ICON_PLANE, "Yaw (rudder)", mapping::Function::Yaw, sensitivity.yaw, 3);
         throttleCard();
         deadzoneCard();
         ImGui::EndChild();
     }
 
+    ImGui::EndChild();
+
+    ImGui::EndDisabled();
+    ImGui::End();
+}
+
+/**
+ * @brief The control mapping screen's state: which control is waiting for a button, and what happened last.
+ */
+struct MappingScreen {
+    mapping::Listener listener;
+    std::chrono::steady_clock::time_point listenStart;
+    std::string note; //!< What the last change did, like taking a button from another control.
+    bool waitForRelease{}; //!< After assigning, presses do nothing until the controller is let go.
+
+    bool Busy() const {
+        return listener.Listening().has_value() || waitForRelease;
+    }
+};
+
+/**
+ * @brief The control mapping screen: which button or stick does each thing, changed by tapping a control and then
+ * pressing the button or moving the stick for it. Locked while the throttle is armed.
+ */
+static void DrawMappingView(mapping::ControlMapping& controlMapping, MappingScreen& screen, const Controls& controls, const ImGuiViewport* viewport, bool& close) {
+    using namespace ui::color;
+    using mapping::Function, mapping::Kind;
+    const float scale{ui::Scale()};
+    const bool armed{controls.Armed()};
+    const bool live{controls.HasGamepad() && controls.Channels().has_value()};
+    const SDL_GamepadType type{controls.GamepadType()};
+
+    // A pending assignment: the first new press or stick movement.
+    if (screen.listener.Listening()) {
+        const Function function{*screen.listener.Listening()};
+        if (!live || armed) {
+            screen.listener.Stop();
+        } else if (auto binding{screen.listener.Poll(controls.Raw())}) {
+            const auto taken{controlMapping.Assign(function, *binding)};
+            const std::string name{mapping::InputName(*binding, mapping::Info(function).kind, type)};
+            screen.note = taken ? fmt::format("{} is now {}. It was used for {}, which now has nothing.", mapping::Info(function).name, name, mapping::Info(*taken).name)
+                                : fmt::format("{} is now {}.", mapping::Info(function).name, name);
+            screen.waitForRelease = true;
+        } else if (std::chrono::steady_clock::now() - screen.listenStart > std::chrono::seconds{8}) {
+            screen.listener.Stop();
+            screen.note = "Nothing was pressed, so nothing changed.";
+        }
+    }
+    if (screen.waitForRelease && !controls.AnyInputActive())
+        screen.waitForRelease = false;
+
+    ImGui::SetNextWindowPos(viewport->WorkPos);
+    ImGui::SetNextWindowSize(viewport->WorkSize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20 * scale, 14 * scale));
+    ImGui::Begin("Control mapping", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground);
+    ImGui::PopStyleVar();
+
+    // Title, reset, done.
+    ImGui::PushFont(ui::fonts.title);
+    ImGui::TextColored(Accent, ICON_GAMEPAD);
+    ImGui::SameLine();
+    ImGui::TextUnformatted("Control mapping");
+    ImGui::PopFont();
+    {
+        const std::string done{WithKey(ICON_CHECK "  Done", Function::Map) + "###done"};
+        const char* reset{ICON_ROTATE "  Reset to defaults"};
+        const float padding{ImGui::GetStyle().FramePadding.x * 2};
+        const float doneWidth{ImGui::CalcTextSize(done.c_str(), nullptr, true).x + padding}, resetWidth{ImGui::CalcTextSize(reset).x + padding};
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - doneWidth - resetWidth - 10 * scale);
+        ImGui::BeginDisabled(armed || screen.Busy());
+        if (ImGui::Button(reset))
+            ImGui::OpenPopup("Reset mapping");
+        if (ImGui::BeginPopup("Reset mapping")) {
+            ImGui::TextUnformatted("Put every control back on its usual button?");
+            ui::Hint("Mode 2 sticks, %s for the throttle, %s to arm, and so on.", mapping::TriggerName(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, type).c_str(), mapping::ButtonName(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, type).c_str());
+            if (ui::DangerButton("Reset")) {
+                controlMapping.ResetToDefaults();
+                screen.note = "Every control is back on its usual button.";
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel"))
+                ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 10 * scale);
+        if (ui::PrimaryButton(done.c_str())) {
+            screen.listener.Stop();
+            close = true;
+        }
+    }
+
+    if (armed) {
+        ImGui::PushFont(ui::fonts.bold);
+        ui::IconText(ICON_LOCK_OPEN, Red, "%s", WithKey("Throttle armed: disarm", Function::Arm).append(" to change the mapping").c_str());
+        ImGui::PopFont();
+    } else if (!live) {
+        ui::IconText(ICON_WARNING, Amber, "Connect a controller to change its buttons.");
+    } else {
+        ui::Hint("Tap a control, then press the button or move the stick you want for it. Each button or stick does one thing, so taking one here frees it from the other control.");
+    }
+    ImGui::BeginDisabled(armed || !live);
+
+    const ImVec2 available{ImGui::GetContentRegionAvail()};
+    const float gutter{16 * scale};
+    const bool twoColumns{available.x >= 900 * scale};
+    const float columnWidth{twoColumns ? std::floor((available.x - gutter) / 2) : available.x};
+
+    // One row: the control, its button (tap to change), clear, toggle or hold for switches, and what it's doing now.
+    auto row{[&](Function function, float nameWidth) {
+        const mapping::FunctionInfo& info{mapping::Info(function)};
+        ImGui::PushID(static_cast<int>(function));
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(info.name);
+        ImGui::SameLine(nameWidth);
+
+        const bool listening{screen.listener.Listening() == function};
+        const bool hasModes{info.kind == Kind::Switch && function != Function::Arm};
+        const float liveWidth{64 * scale}, clearWidth{ImGui::GetFrameHeight()}, modesWidth{hasModes ? ImGui::CalcTextSize("ToggleHold").x + ImGui::GetStyle().FramePadding.x * 4 + 4 * scale : 0.0f};
+        const float spacing{ImGui::GetStyle().ItemSpacing.x};
+        const float bindWidth{ImGui::GetContentRegionAvail().x - clearWidth - liveWidth - spacing * 3 - (hasModes ? modesWidth + spacing : 0.0f)};
+        const mapping::Binding binding{controlMapping[function]};
+        std::string label{listening ? fmt::format("{}...", info.listenPrompt) : mapping::InputName(binding, info.kind, type)};
+        if (listening) {
+            ImGui::PushStyleColor(ImGuiCol_Button, Amber);
+            ImGui::PushStyleColor(ImGuiCol_ButtonHovered, Amber);
+            ImGui::PushStyleColor(ImGuiCol_Text, Background);
+        } else if (binding.type == mapping::Binding::Type::None) {
+            ImGui::PushStyleColor(ImGuiCol_Text, TextDim);
+        }
+        ImGui::BeginDisabled(screen.Busy() && !listening);
+        if (ImGui::Button((label + "###bind").c_str(), ImVec2(bindWidth, 0))) {
+            if (listening) {
+                screen.listener.Stop();
+            } else {
+                screen.listener.Start(function, controls.Raw());
+                screen.listenStart = std::chrono::steady_clock::now();
+                screen.note.clear();
+            }
+        }
+        ImGui::EndDisabled();
+        ImGui::PopStyleColor(listening ? 3 : binding.type == mapping::Binding::Type::None ? 1 : 0);
+
+        ImGui::SameLine();
+        ImGui::BeginDisabled(binding.type == mapping::Binding::Type::None || screen.Busy());
+        if (ImGui::Button(ICON_XMARK "###clear", ImVec2(clearWidth, 0))) {
+            controlMapping[function] = {};
+            screen.note = fmt::format("{} now has nothing.", info.name);
+        }
+        ImGui::EndDisabled();
+
+        if (hasModes) {
+            ImGui::SameLine();
+            const size_t index{static_cast<size_t>(function)};
+            ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(4 * scale, 0));
+            const bool hold{controlMapping.hold[index]};
+            if (!hold ? ui::PrimaryButton("Toggle") : ImGui::Button("Toggle"))
+                controlMapping.hold[index] = false;
+            ImGui::SameLine();
+            if (hold ? ui::PrimaryButton("Hold") : ImGui::Button("Hold"))
+                controlMapping.hold[index] = true;
+            ImGui::PopStyleVar();
+        }
+
+        // What it's doing now.
+        ImGui::SameLine();
+        if (info.kind == Kind::Stick || info.kind == Kind::Throttle) {
+            static constexpr std::array<int, 4> InputIndex{0, 1, 3, 2}; // Roll, pitch, yaw, throttle in Inputs().
+            const float value{controls.Inputs()[static_cast<size_t>(InputIndex[static_cast<size_t>(function)])]};
+            ImDrawList* draw{ImGui::GetWindowDrawList()};
+            const ImVec2 at{ImGui::GetCursorScreenPos()};
+            const float height{8 * scale}, top{at.y + (ImGui::GetFrameHeight() - height) / 2};
+            draw->AddRectFilled(ImVec2(at.x, top), ImVec2(at.x + liveWidth, top + height), U32(Background), height / 2);
+            if (info.kind == Kind::Stick) {
+                const float middle{at.x + liveWidth / 2}, end{middle + value * liveWidth / 2};
+                if (std::abs(value) > 0.01f)
+                    draw->AddRectFilled(ImVec2(std::min(middle, end), top), ImVec2(std::max(middle, end), top + height), U32(Accent), height / 2);
+                draw->AddLine(ImVec2(middle, top - 2 * scale), ImVec2(middle, top + height + 2 * scale), U32(TextDim), 1.0f * scale);
+            } else {
+                if (value > 0.01f)
+                    draw->AddRectFilled(ImVec2(at.x, top), ImVec2(at.x + std::max(value * liveWidth, height), top + height), U32(controls.Armed() ? Red : Accent), height / 2);
+            }
+            ImGui::Dummy(ImVec2(liveWidth, ImGui::GetFrameHeight()));
+        } else if (info.kind == Kind::Switch) {
+            const bool on{controls.SwitchOn(function)};
+            ui::Pill(on ? "ON" : "OFF", on ? (function == Function::Arm ? Red : Amber) : TextDim, on);
+        } else {
+            const bool held{controls.FunctionHeld(function)};
+            ui::Pill(held ? "PRESS" : "-", held ? Accent : TextDim, held);
+        }
+        ImGui::PopID();
+    }};
+    auto nameWidth{[&](std::initializer_list<Function> functions) {
+        float widest{};
+        for (Function function : functions)
+            widest = std::max(widest, ImGui::CalcTextSize(mapping::Info(function).name).x);
+        return widest + 20 * scale;
+    }};
+    auto flyingCard{[&] {
+        ui::BeginCard("map flying", ICON_PLANE, "Flying", "sticks and throttle");
+        const float width{nameWidth({Function::Roll, Function::Pitch, Function::Yaw, Function::Throttle})};
+        for (Function function : {Function::Roll, Function::Pitch, Function::Yaw, Function::Throttle})
+            row(function, width);
+        ui::EndCard();
+    }};
+    auto switchesCard{[&] {
+        ui::BeginCard("map switches", ICON_TOGGLE_ON, "Switches", "sent to the plane, and low rates");
+        const float width{nameWidth({Function::Arm, Function::Aux2, Function::Aux3, Function::Aux4, Function::LowRates})};
+        for (Function function : {Function::Arm, Function::Aux2, Function::Aux3, Function::Aux4, Function::LowRates})
+            row(function, width);
+        ui::Hint("Toggle: press for on, press again for off. Hold: on only while held. Arm always toggles.");
+        ui::EndCard();
+    }};
+    auto layoutCard{[&] {
+        ui::BeginCard("map layout", ICON_GAMEPAD, "Stick layout");
+        const int layout{controlMapping.Layout()};
+        ImGui::BeginDisabled(screen.Busy());
+        if (layout == 2 ? ui::PrimaryButton(ICON_CHECK "  Mode 2###mode2") : ImGui::Button("Mode 2###mode2")) {
+            controlMapping.SetLayout(false);
+            screen.note = "Mode 2: roll and pitch on the right stick, yaw on the left.";
+        }
+        ImGui::SameLine();
+        if (layout == 1 ? ui::PrimaryButton(ICON_CHECK "  Mode 1###mode1") : ImGui::Button("Mode 1###mode1")) {
+            controlMapping.SetLayout(true);
+            screen.note = "Mode 1: pitch and yaw on the left stick, roll on the right.";
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 12 * scale);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(TextDim, "%s", layout == 2 ? "Roll and pitch on the right stick (the default)" : layout == 1 ? "Pitch and yaw on the left stick" : "Custom");
+        ui::EndCard();
+    }};
+    auto appCard{[&] {
+        ui::BeginCard("map app", ICON_DISPLAY, "App buttons", "not sent to the plane");
+        const float width{nameWidth({Function::FpvView, Function::ControlsOverlay, Function::Map})};
+        for (Function function : {Function::FpvView, Function::ControlsOverlay, Function::Map})
+            row(function, width);
+        ui::EndCard();
+    }};
+    auto checksCard{[&] {
+        std::vector<std::pair<ImVec4, std::string>> lines;
+        if (controlMapping[Function::Arm].type == mapping::Binding::Type::None)
+            lines.emplace_back(Red, "Arm has no button, so the motor can't be armed.");
+        if (controlMapping[Function::Throttle].type == mapping::Binding::Type::None)
+            lines.emplace_back(Red, "Throttle has nothing, so the motor stays off.");
+        for (Function function : {Function::Roll, Function::Pitch, Function::Yaw})
+            if (controlMapping[function].type == mapping::Binding::Type::None)
+                lines.emplace_back(Amber, fmt::format("{} has no stick: it stays centered.", mapping::Info(function).name));
+        for (Function function : {Function::FpvView, Function::ControlsOverlay, Function::Map})
+            if (controlMapping[function].type == mapping::Binding::Type::None)
+                lines.emplace_back(TextDim, fmt::format("{} has no button: use the one on the screen.", mapping::Info(function).name));
+        if (!screen.note.empty())
+            lines.emplace_back(Text, screen.note);
+        if (lines.empty())
+            lines.emplace_back(TextDim, "Every control has a button or stick. Check them on the bench, propeller off, before flying.");
+        ui::BeginCard("map checks", ICON_CIRCLE_INFO, "Checks");
+        ImGui::PushTextWrapPos(0.0f);
+        for (const auto& [tone, text] : lines)
+            ImGui::TextColored(tone, "%s", text.c_str());
+        ImGui::PopTextWrapPos();
+        ui::EndCard();
+    }};
+
+    ImGui::BeginChild("mapping body", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    ImGui::BeginChild("mapping left", ImVec2(columnWidth, 0), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoBackground);
+    flyingCard();
+    switchesCard();
+    if (!twoColumns) {
+        layoutCard();
+        appCard();
+        checksCard();
+    }
+    ImGui::EndChild();
+    if (twoColumns) {
+        ImGui::SameLine(0, gutter);
+        ImGui::BeginChild("mapping right", ImVec2(columnWidth, 0), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoBackground);
+        layoutCard();
+        appCard();
+        checksCard();
+        ImGui::EndChild();
+    }
     ImGui::EndChild();
 
     ImGui::EndDisabled();
@@ -1925,7 +2327,7 @@ static void DrawMapView(MapState& state, map::TileStore& tiles, Settings& settin
             tiles.SaveArea(settings.mapLayer == 1 ? map::Layer::Topo : map::Layer::Satellite, state.center, MapSaveRadiusMeters, MapSaveMinZoom, 16);
         }
         ImGui::SameLine();
-        if (ui::PrimaryButton(ICON_XMARK "  Exit map (B)"))
+        if (ui::PrimaryButton((WithKey(ICON_XMARK "  Exit map", mapping::Function::Map) + "###exitmap").c_str()))
             closeRequested = true;
     }
     ImGui::End();
@@ -2248,7 +2650,7 @@ static void DrawMiniMap(MiniMapState& state, map::TileStore& tiles, const Settin
 static void DrawMapCard(map::TileStore& tiles, bool& openMap) {
     using namespace ui::color;
     ui::BeginCard("map", ICON_MAP, "Map");
-    if (ui::PrimaryButton(ICON_MAP "  Open map (B)"))
+    if (ui::PrimaryButton((WithKey(ICON_MAP "  Open map", mapping::Function::Map) + "###openmap").c_str()))
         openMap = true;
     const map::TileStore::Usage usage{tiles.GetUsage()};
     const map::TileStore::SaveProgress progress{tiles.GetSaveProgress()};
@@ -2360,6 +2762,8 @@ static int RunDeckTX(int argv, char** args) {
     const std::filesystem::path mapCachePath{trackerSavePath.empty() ? std::filesystem::path{"maps"} : trackerSavePath.parent_path() / "maps"};
     std::optional<map::TileStore> tiles;
     tiles.emplace(renderer, mapCachePath);
+    bool mappingView{}; //!< The control mapping screen is open.
+    MappingScreen mappingScreen;
     bool sensitivityView{}; //!< The stick sensitivity settings are open.
     MiniMapState miniMap;
     MapState mapState;
@@ -2389,7 +2793,11 @@ static int RunDeckTX(int argv, char** args) {
         }
 
         // The controls are read and sent every frame, whatever is on screen.
-        controls.Update(settings.sensitivity);
+        // While a button is being assigned, presses don't do anything else.
+        if (!mappingView)
+            mappingScreen.listener.Stop(), mappingScreen.waitForRelease = false;
+        controls.SuppressFunctions(mappingScreen.Busy());
+        controls.Update(settings.sensitivity, settings.mapping);
         if (manager)
             manager->SetChannels(controls.Channels());
 
@@ -2459,11 +2867,11 @@ static int RunDeckTX(int argv, char** args) {
         if (controls.TakeFpvTogglePress()) {
             fpvView = !fpvView;
             if (fpvView)
-                mapView = false, sensitivityView = false;
+                mapView = false, sensitivityView = false, mappingView = false;
         }
         if (controls.TakeMapTogglePress()) {
-            if (sensitivityView && !fpvView && !mapView) {
-                sensitivityView = false; // B is "back" on the sensitivity settings.
+            if ((sensitivityView || mappingView) && !fpvView && !mapView) {
+                sensitivityView = mappingView = false; // The map button is "back" on the settings screens.
             } else {
                 mapView = !mapView;
                 if (mapView)
@@ -2478,7 +2886,7 @@ static int RunDeckTX(int argv, char** args) {
 
         // While a link is live, the gamepad flies the plane only: it can't move UI focus or press buttons such as
         // Disconnect by accident. The touchscreen still works for the UI.
-        if (manager)
+        if (manager || mappingScreen.Busy())
             io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
         else
             io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
@@ -2529,10 +2937,10 @@ static int RunDeckTX(int argv, char** args) {
             if (ImGui::Begin("FPV Exit", nullptr, OverlayFlags)) {
                 // Shorter names on narrow windows, so the buttons stay clear of the sticks.
                 const bool compact{viewport->WorkSize.x < 1100 * uiScale};
-                auto label{[&](bool shown, const char* hiddenIcon, const char* name, const char* shortName, const char* id) {
+                auto label{[&](bool shown, const char* hiddenIcon, std::string name, std::string shortName, const char* id) {
                     return fmt::format("{}  {}###{}", shown ? ICON_EYE_SLASH : hiddenIcon, compact ? shortName : name, id);
                 }};
-                if (ImGui::Button(label(showControlsOverlay, ICON_EYE, "Controls (X)", "Sticks (X)", "controls").c_str()))
+                if (ImGui::Button(label(showControlsOverlay, ICON_EYE, WithKey("Controls", mapping::Function::ControlsOverlay), WithKey("Sticks", mapping::Function::ControlsOverlay), "controls").c_str()))
                     showControlsOverlay = !showControlsOverlay;
                 ImGui::SameLine();
                 if (ImGui::Button(label(settings.showInstruments, ICON_COMPASS, "Instruments", "Gauges", "instruments").c_str()))
@@ -2541,10 +2949,10 @@ static int RunDeckTX(int argv, char** args) {
                 if (ImGui::Button(label(settings.showMiniMap, ICON_LOCATION_DOT, "Mini map", "Mini map", "mini map").c_str()))
                     settings.showMiniMap = !settings.showMiniMap;
                 ImGui::SameLine();
-                if (ImGui::Button(ICON_MAP "  Map (B)"))
+                if (ImGui::Button((WithKey(ICON_MAP "  Map", mapping::Function::Map) + "###map").c_str()))
                     fpvView = false, mapView = true;
                 ImGui::SameLine();
-                if (ui::PrimaryButton(compact ? ICON_XMARK "  Exit (Y)###exit" : ICON_XMARK "  Exit FPV (Y)###exit"))
+                if (ui::PrimaryButton((WithKey(compact ? ICON_XMARK "  Exit" : ICON_XMARK "  Exit FPV", mapping::Function::FpvView) + "###exit").c_str()))
                     fpvView = false;
             }
             ImGui::End();
@@ -2557,9 +2965,14 @@ static int RunDeckTX(int argv, char** args) {
                 mapView = false;
         } else if (sensitivityView) {
             bool closeSensitivity{};
-            DrawSensitivityView(settings.sensitivity, controls, viewport, closeSensitivity);
+            DrawSensitivityView(settings.sensitivity, settings.mapping, controls, viewport, closeSensitivity);
             if (closeSensitivity)
                 sensitivityView = false;
+        } else if (mappingView) {
+            bool closeMapping{};
+            DrawMappingView(settings.mapping, mappingScreen, controls, viewport, closeMapping);
+            if (closeMapping)
+                mappingView = false;
         } else {
             using namespace ui::color;
             ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -2583,6 +2996,10 @@ static int RunDeckTX(int argv, char** args) {
                     ui::Pill(fmt::format(ICON_LOCK_OPEN "  ARMED  {}%", static_cast<int>(controls.Throttle() * 100.0f + 0.5f)).c_str(), Red, true);
                 else
                     ui::Pill(ICON_LOCK "  SAFE", Green);
+                if (controls.LowRates()) {
+                    ImGui::SameLine(0, 8 * uiScale);
+                    ui::Pill("LOW RATES", Amber);
+                }
                 ImGui::SameLine(0, 8 * uiScale);
                 if (manager)
                     ui::Pill(ICON_LINK "  CONNECTED", Green);
@@ -2606,7 +3023,8 @@ static int RunDeckTX(int argv, char** args) {
                 const std::string versionText{UpdateSummary(updater)};
                 const ImGuiStyle& style{ImGui::GetStyle()};
                 ImGui::PushFont(ui::fonts.bold);
-                const float fpvWidth{ImGui::CalcTextSize(ICON_VIDEO "  FPV view (Y)").x + style.FramePadding.x * 2 + ImGui::CalcTextSize(ICON_MAP "  Map (B)").x + style.FramePadding.x * 2 + style.ItemSpacing.x};
+                const std::string mapLabel{WithKey(ICON_MAP "  Map", mapping::Function::Map) + "###topmap"}, fpvLabel{WithKey(ICON_VIDEO "  FPV view", mapping::Function::FpvView) + "###topfpv"};
+                const float fpvWidth{ImGui::CalcTextSize(fpvLabel.c_str(), nullptr, true).x + style.FramePadding.x * 2 + ImGui::CalcTextSize(mapLabel.c_str(), nullptr, true).x + style.FramePadding.x * 2 + style.ItemSpacing.x};
                 const float exitWidth{fullscreen ? ImGui::CalcTextSize(ICON_POWER_OFF "  Exit").x + style.FramePadding.x * 2 + style.ItemSpacing.x : 0.0f};
                 ImGui::PopFont();
                 const float versionWidth{ImGui::CalcTextSize(versionText.c_str()).x + 16 * uiScale};
@@ -2621,10 +3039,10 @@ static int RunDeckTX(int argv, char** args) {
                 } else {
                     ImGui::SameLine();
                 }
-                if (ui::PrimaryButton(ICON_MAP "  Map (B)"))
+                if (ui::PrimaryButton(mapLabel.c_str()))
                     mapView = true;
                 ImGui::SameLine();
-                if (ui::PrimaryButton(ICON_VIDEO "  FPV view (Y)"))
+                if (ui::PrimaryButton(fpvLabel.c_str()))
                     fpvView = true;
                 if (fullscreen) {
                     ImGui::SameLine();
@@ -2732,11 +3150,11 @@ static int RunDeckTX(int argv, char** args) {
                             ImGui::EndCombo();
                         }
                     }
-                    if (ui::PrimaryButton(ICON_PLAY "  Start FPV view (Y)"))
+                    if (ui::PrimaryButton((WithKey(ICON_PLAY "  Start FPV view", mapping::Function::FpvView) + "###startfpv").c_str()))
                         fpvView = true;
                     ImGui::SameLine();
                     ImGui::AlignTextToFramePadding();
-                    ui::Checkbox("Controls on video (X)", &showControlsOverlay);
+                    ui::Checkbox((WithKey("Controls on video", mapping::Function::ControlsOverlay) + "###controlsonvideo").c_str(), &showControlsOverlay);
                     ui::Checkbox("Flight instruments on video", &settings.showInstruments);
                     ImGui::SameLine(0, 18 * uiScale);
                     ui::Checkbox("Mini map on video", &settings.showMiniMap);
@@ -2761,7 +3179,7 @@ static int RunDeckTX(int argv, char** args) {
             const float leftWidth{twoColumns ? std::floor((available.x - gutter) * 0.56f) : available.x};
             ImGui::BeginChild("left column", ImVec2(leftWidth, available.y), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
             DrawUpdateCard(updater, manager.has_value(), installRequested, restartForUpdate);
-            controls.DrawUi(settings.sensitivity, sensitivityView);
+            controls.DrawUi(settings.sensitivity, settings.mapping, sensitivityView, mappingView);
             // When the plane may need finding (GPS lost, or a location saved before), its location comes first.
             const bool gpsFirst{tracker.GetLastKnown() && !tracker.HasLiveFix()};
             if (!twoColumns) {

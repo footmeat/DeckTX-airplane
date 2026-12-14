@@ -60,6 +60,8 @@
 #define ICON_MAGNIFYING_GLASS "\xef\x80\x82"
 #define ICON_CHECK "\xef\x80\x8c"
 #define ICON_ARROW_RIGHT "\xef\x81\xa1"
+#define ICON_TOGGLE_ON "\xef\x88\x85"
+#define ICON_DISPLAY "\xef\x8e\x90"
 
 namespace ui {
 /**

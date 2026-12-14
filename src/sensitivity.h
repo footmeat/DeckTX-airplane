@@ -27,6 +27,8 @@ struct Sensitivity {
     int deadzone{6}; //!< The part of the stick travel ignored around the middle, in percent, 0-20.
     int throttleLimit{100}; //!< The throttle at a fully pulled trigger, in percent, 30-100.
     int throttleExpo{}; //!< How much finer the low end of the trigger is, 0-100.
+    int lowRate{50}; //!< Low rates (a switch): the rate for roll, pitch and yaw while it's on, 20-100.
+    int lowExpo{30}; //!< Low rates: the expo while it's on, 0-100.
 
     bool operator==(const Sensitivity&) const = default;
 
@@ -41,6 +43,15 @@ struct Sensitivity {
         deadzone = std::clamp(deadzone, 0, MaxDeadzone);
         throttleLimit = std::clamp(throttleLimit, MinThrottleLimit, 100);
         throttleExpo = std::clamp(throttleExpo, 0, MaxExpo);
+        lowRate = std::clamp(lowRate, MinRate, MaxRate);
+        lowExpo = std::clamp(lowExpo, 0, MaxExpo);
+    }
+
+    /**
+     * @return An axis's sensitivity as it applies now: with low rates on, the low rate and expo, keeping its reverse.
+     */
+    AxisSensitivity Effective(const AxisSensitivity& axis, bool lowRates) const {
+        return lowRates ? AxisSensitivity{lowRate, lowExpo, axis.reverse} : axis;
     }
 };
 

@@ -9,6 +9,7 @@ This is a fork of [DeckTX](https://github.com/PixelyIon/DeckTX) by Mark Collins,
 - **Live map** of the plane, its path and home, with Satellite and Topo maps (USGS, public domain) saved ahead of time for fields with no internet, plus a Radar mode that needs no map, and a mini map on the FPV video.
 - **Flight instruments** on the FPV video: artificial horizon, heading tape, speed and height tapes, climb rate.
 - **Stick sensitivity**: rate, expo and reverse per control, throttle limit and expo, stick dead zone, with presets and live response curves.
+- **Control mapping**: every control on any button or stick (press to assign), Mode 1/Mode 2 layouts, toggle or hold switches, and a low-rates switch.
 - **Windows build** alongside the Steam Deck one.
 - **Self-updating:** the app checks the `updates` branch of this repository and installs new versions with one click (verified by size and SHA-256, never while connected to the TX module).
 
