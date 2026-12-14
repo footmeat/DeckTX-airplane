@@ -21,7 +21,7 @@ target_include_directories(DeckTX PRIVATE src)
 
 # Airplane build version and where it looks for updates. DECKTX_UPDATE_REPO is the GitHub "owner/repository" whose
 # "updates" branch holds update.txt; leave it empty for a build that doesn't update itself.
-set(DECKTX_AIRPLANE_VERSION 11 CACHE STRING "Airplane build version number")
+set(DECKTX_AIRPLANE_VERSION 12 CACHE STRING "Airplane build version number")
 set(DECKTX_UPDATE_REPO "footmeat/DeckTX-airplane" CACHE STRING "GitHub owner/repository that publishes updates (empty: no updates)")
 if(DECKTX_UPDATE_REPO)
     set(DECKTX_UPDATE_URL "https://raw.githubusercontent.com/${DECKTX_UPDATE_REPO}/updates/update.txt")

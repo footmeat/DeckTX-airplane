@@ -1407,14 +1407,15 @@ static void DrawPlaneMarker(ImDrawList* draw, ImVec2 center, float size, double 
 /**
  * @brief Draws a round marker with an icon in it, for home and the last known location.
  */
-static void DrawIconMarker(ImDrawList* draw, ImVec2 center, const char* icon, ImVec4 tone) {
-    const float scale{ui::Scale()};
+static void DrawIconMarker(ImDrawList* draw, ImVec2 center, const char* icon, ImVec4 tone, float size = 1.0f) {
+    const float scale{ui::Scale() * size};
     draw->AddCircleFilled(center, 17 * scale, IM_COL32(0, 0, 0, 120), 32);
     draw->AddCircleFilled(center, 15 * scale, ui::color::U32(ui::color::Background), 32);
     draw->AddCircle(center, 15 * scale, ui::color::U32(tone), 32, 2.5f * scale);
     ImFont* font{ui::fonts.bold};
-    const ImVec2 size{font->CalcTextSizeA(font->FontSize * 0.9f, FLT_MAX, 0.0f, icon)};
-    draw->AddText(font, font->FontSize * 0.9f, ImVec2(center.x - size.x / 2, center.y - size.y / 2), ui::color::U32(tone), icon);
+    const float fontSize{font->FontSize * 0.9f * size};
+    const ImVec2 textSize{font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, icon)};
+    draw->AddText(font, fontSize, ImVec2(center.x - textSize.x / 2, center.y - textSize.y / 2), ui::color::U32(tone), icon);
 }
 
 /**
@@ -1685,6 +1686,311 @@ static void DrawMapView(MapState& state, map::TileStore& tiles, Settings& settin
 }
 
 /**
+ * @brief What the mini map showed, kept between frames for its zoom and for tests.
+ */
+struct MiniMapState {
+    int zoom{16};
+    bool shown{}; //!< Drawn in the last frame.
+    int drawnTiles{}; //!< Map tiles drawn in the last frame.
+    bool homeOnEdge{}; //!< Home was too far to fit, so it was shown on the rim.
+    ImVec2 center{}; //!< Where it was drawn on screen, and its radius.
+    float radius{};
+};
+
+static constexpr int MiniMapMinZoom{12}, MiniMapMaxZoom{17};
+
+/**
+ * @brief Cuts a convex polygon down to the part inside a rectangle (Sutherland-Hodgman).
+ */
+static std::vector<ImVec2> ClipPolygonToRect(std::vector<ImVec2> polygon, ImVec2 min, ImVec2 max) {
+    auto clip{[&](auto inside, auto cross) {
+        std::vector<ImVec2> out;
+        for (size_t i{}; i < polygon.size(); i++) {
+            const ImVec2 a{polygon[i]}, b{polygon[(i + 1) % polygon.size()]};
+            const bool insideA{inside(a)}, insideB{inside(b)};
+            if (insideA)
+                out.push_back(a);
+            if (insideA != insideB)
+                out.push_back(cross(a, b));
+        }
+        polygon = std::move(out);
+    }};
+    auto atX{[](ImVec2 a, ImVec2 b, float x) { return ImVec2(x, a.y + (x - a.x) / (b.x - a.x) * (b.y - a.y)); }};
+    auto atY{[](ImVec2 a, ImVec2 b, float y) { return ImVec2(a.x + (y - a.y) / (b.y - a.y) * (b.x - a.x), y); }};
+    clip([&](ImVec2 p) { return p.x >= min.x; }, [&](ImVec2 a, ImVec2 b) { return atX(a, b, min.x); });
+    clip([&](ImVec2 p) { return p.x <= max.x; }, [&](ImVec2 a, ImVec2 b) { return atX(a, b, max.x); });
+    clip([&](ImVec2 p) { return p.y >= min.y; }, [&](ImVec2 a, ImVec2 b) { return atY(a, b, min.y); });
+    clip([&](ImVec2 p) { return p.y <= max.y; }, [&](ImVec2 a, ImVec2 b) { return atY(a, b, max.y); });
+    return polygon;
+}
+
+/**
+ * @brief Draws part of a texture as a convex polygon, with the texture spread over the rectangle p0-p1.
+ */
+static void AddTexturedPolygon(ImDrawList* draw, ImTextureID texture, const std::vector<ImVec2>& points, ImVec2 p0, ImVec2 p1, ImVec2 uv0, ImVec2 uv1) {
+    const int count{static_cast<int>(points.size())};
+    if (count < 3)
+        return;
+    draw->PushTextureID(texture);
+    draw->PrimReserve((count - 2) * 3, count);
+    const ImDrawIdx base{static_cast<ImDrawIdx>(draw->_VtxCurrentIdx)};
+    for (const ImVec2& point : points)
+        draw->PrimWriteVtx(point, ImVec2(uv0.x + (point.x - p0.x) / (p1.x - p0.x) * (uv1.x - uv0.x), uv0.y + (point.y - p0.y) / (p1.y - p0.y) * (uv1.y - uv0.y)), IM_COL32_WHITE);
+    for (int i{2}; i < count; i++) {
+        draw->PrimWriteIdx(base);
+        draw->PrimWriteIdx(static_cast<ImDrawIdx>(base + i - 1));
+        draw->PrimWriteIdx(static_cast<ImDrawIdx>(base + i));
+    }
+    draw->PopTextureID();
+}
+
+/**
+ * @return The part of the line a-b inside a circle, if any.
+ */
+static std::optional<std::pair<ImVec2, ImVec2>> ClipSegmentToCircle(ImVec2 a, ImVec2 b, ImVec2 center, float radius) {
+    const ImVec2 d{b.x - a.x, b.y - a.y}, f{a.x - center.x, a.y - center.y};
+    const float qa{d.x * d.x + d.y * d.y}, qb{2 * (f.x * d.x + f.y * d.y)}, qc{f.x * f.x + f.y * f.y - radius * radius};
+    if (qa < 1e-6f)
+        return qc <= 0 ? std::optional{std::pair{a, b}} : std::nullopt;
+    const float discriminant{qb * qb - 4 * qa * qc};
+    if (discriminant <= 0)
+        return std::nullopt;
+    const float root{std::sqrt(discriminant)};
+    const float t0{std::max((-qb - root) / (2 * qa), 0.0f)}, t1{std::min((-qb + root) / (2 * qa), 1.0f)};
+    if (t0 >= t1)
+        return std::nullopt;
+    return std::pair{ImVec2(a.x + d.x * t0, a.y + d.y * t0), ImVec2(a.x + d.x * t1, a.y + d.y * t1)};
+}
+
+/**
+ * @brief Draws the parts of a line through points that fall inside a circle.
+ */
+static void AddPolylineInCircle(ImDrawList* draw, const std::vector<ImVec2>& points, bool closed, ImVec2 center, float radius, ImU32 color, float thickness) {
+    std::vector<ImVec2> run;
+    auto flush{[&] {
+        if (run.size() >= 2)
+            draw->AddPolyline(run.data(), static_cast<int>(run.size()), color, ImDrawFlags_None, thickness);
+        run.clear();
+    }};
+    const size_t segments{closed ? points.size() : points.size() - std::min<size_t>(points.size(), 1)};
+    for (size_t i{}; i < segments; i++) {
+        const auto part{ClipSegmentToCircle(points[i], points[(i + 1) % points.size()], center, radius)};
+        if (!part) {
+            flush();
+            continue;
+        }
+        if (run.empty() || std::abs(run.back().x - part->first.x) > 0.01f || std::abs(run.back().y - part->first.y) > 0.01f) {
+            flush();
+            run.push_back(part->first);
+        }
+        run.push_back(part->second);
+    }
+    flush();
+}
+
+/**
+ * @brief The closest zoom where home still fits in the mini map, changing only with some margin so it doesn't flicker
+ * between two zooms.
+ */
+static int MiniMapZoom(int current, double homeMeters, double latitude, float radius) {
+    if (homeMeters < 0)
+        return 16; // No home: a close view around the plane.
+    auto fits{[&](int zoom, float share) { return homeMeters / map::MetersPerPixel(latitude, zoom) <= radius * share; }};
+    current = std::clamp(current, MiniMapMinZoom, MiniMapMaxZoom);
+    while (current > MiniMapMinZoom && !fits(current, 0.82f))
+        current--;
+    while (current < MiniMapMaxZoom && fits(current + 1, 0.62f))
+        current++;
+    return current;
+}
+
+/**
+ * @brief A small round map in the bottom right of the FPV view, north up, centered on the plane: the saved map (or the
+ * radar background), rings around home, the flight path, home (on the rim when it's too far to fit) and the plane.
+ * Tapping it opens the full map.
+ */
+static void DrawMiniMap(MiniMapState& state, map::TileStore& tiles, const Settings& settings, const nav::PlaneTracker& tracker, std::optional<double> planeHeading, const ImGuiViewport* viewport, bool instrumentTapes, bool& openMap) {
+    using namespace ui::color;
+    const float scale{ui::Scale()};
+    const auto& fix{tracker.LastFix()};
+    const auto& home{tracker.Home()};
+    const auto& lastKnown{tracker.GetLastKnown()};
+
+    // Size and place: bottom right, above the FPV buttons, clear of the altitude tape.
+    const ImVec2 origin{viewport->WorkPos}, size{viewport->WorkSize};
+    float diameter{std::clamp(size.y * 0.30f, 150 * scale, 300 * scale)};
+    const float right{origin.x + size.x - 16 * scale}, bottom{origin.y + size.y - 96 * scale};
+    if (instrumentTapes) {
+        const float tapeRight{viewport->GetCenter().x + size.y * 0.24f * 1.25f + 70 * scale + 40 * scale};
+        diameter = std::max(std::min(diameter, right - tapeRight - 12 * scale), 120 * scale);
+    }
+    const float radius{diameter / 2};
+    const ImVec2 middle{right - radius, bottom - radius};
+    state.center = middle;
+    state.radius = radius;
+    state.shown = true;
+
+    ImGui::SetNextWindowPos(ImVec2(middle.x - radius, middle.y - radius));
+    ImGui::SetNextWindowSize(ImVec2(diameter, diameter));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::Begin("Mini Map", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoScrollWithMouse);
+    ImGui::PopStyleVar();
+    ImGui::InvisibleButton("mini map", ImVec2(diameter, diameter));
+    if (ImGui::IsItemClicked() && std::hypot(ImGui::GetIO().MousePos.x - middle.x, ImGui::GetIO().MousePos.y - middle.y) <= radius)
+        openMap = true;
+    ImDrawList* draw{ImGui::GetWindowDrawList()};
+
+    // What's in the middle: the plane, else where it was last seen, else home.
+    std::optional<nav::Position> centerPosition;
+    if (fix)
+        centerPosition = fix->position;
+    else if (lastKnown)
+        centerPosition = lastKnown->position;
+    else if (home)
+        centerPosition = *home;
+
+    const bool radar{settings.mapLayer == 2};
+    constexpr int Segments{72};
+    draw->AddCircleFilled(middle, radius + 2 * scale, IM_COL32(0, 0, 0, 110), Segments);
+    draw->AddCircleFilled(middle, radius, radar ? IM_COL32(11, 23, 18, 215) : IM_COL32(16, 20, 26, 215), Segments);
+    state.drawnTiles = 0;
+    state.homeOnEdge = false;
+
+    if (centerPosition) {
+        const double homeMeters{home ? nav::DistanceMeters(*home, *centerPosition) : -1.0};
+        state.zoom = MiniMapZoom(state.zoom, homeMeters, centerPosition->latitude, radius);
+        const map::WorldPoint centerWorld{map::Project(*centerPosition, state.zoom)};
+        auto toScreen{[&](nav::Position position) {
+            const map::WorldPoint point{map::Project(position, state.zoom)};
+            return ImVec2(static_cast<float>(middle.x + (point.x - centerWorld.x)), static_cast<float>(middle.y + (point.y - centerWorld.y)));
+        }};
+
+        // The circle as a polygon, cut to each map tile it overlaps.
+        std::vector<ImVec2> circle;
+        circle.reserve(Segments);
+        for (int i{}; i < Segments; i++) {
+            const float angle{2 * std::numbers::pi_v<float> * static_cast<float>(i) / Segments};
+            circle.emplace_back(middle.x + std::cos(angle) * radius, middle.y + std::sin(angle) * radius);
+        }
+        if (!radar) {
+            const map::Layer layer{static_cast<map::Layer>(settings.mapLayer)};
+            const double left{centerWorld.x - radius}, top{centerWorld.y - radius};
+            const int count{1 << state.zoom};
+            const int x0{static_cast<int>(std::floor(left / map::TileSize))}, x1{static_cast<int>(std::floor((left + diameter) / map::TileSize))};
+            const int y0{std::max(0, static_cast<int>(std::floor(top / map::TileSize)))}, y1{std::min(count - 1, static_cast<int>(std::floor((top + diameter) / map::TileSize)))};
+            for (int y{y0}; y <= y1; y++)
+                for (int x{x0}; x <= x1; x++) {
+                    const ImVec2 p0{static_cast<float>(middle.x - radius + x * map::TileSize - left), static_cast<float>(middle.y - radius + y * map::TileSize - top)};
+                    const ImVec2 p1{p0.x + static_cast<float>(map::TileSize), p0.y + static_cast<float>(map::TileSize)};
+                    const std::vector<ImVec2> piece{ClipPolygonToRect(circle, p0, p1)};
+                    if (piece.size() < 3)
+                        continue;
+                    if (auto tile{tiles.Get(layer, {state.zoom, ((x % count) + count) % count, y}, true)}) {
+                        AddTexturedPolygon(draw, reinterpret_cast<ImTextureID>(tile->texture), piece, p0, p1, ImVec2(tile->u0, tile->v0), ImVec2(tile->u1, tile->v1));
+                        state.drawnTiles++;
+                    }
+                }
+        }
+        if (radar || state.drawnTiles == 0) {
+            // A faint grid, so movement still shows.
+            const ImU32 grid{IM_COL32(120, 200, 150, radar ? 34 : 22)};
+            const double left{centerWorld.x - radius}, top{centerWorld.y - radius};
+            std::vector<ImVec2> line(2);
+            for (double x{std::floor(left / 64) * 64}; x < left + diameter; x += 64) {
+                line[0] = ImVec2(static_cast<float>(middle.x - radius + x - left), middle.y - radius);
+                line[1] = ImVec2(line[0].x, middle.y + radius);
+                AddPolylineInCircle(draw, line, false, middle, radius, grid, 1.0f);
+            }
+            for (double y{std::floor(top / 64) * 64}; y < top + diameter; y += 64) {
+                line[0] = ImVec2(middle.x - radius, static_cast<float>(middle.y - radius + y - top));
+                line[1] = ImVec2(middle.x + radius, line[0].y);
+                AddPolylineInCircle(draw, line, false, middle, radius, grid, 1.0f);
+            }
+        }
+
+        // Rings around home, about two across the mini map.
+        const double metersPerPixel{map::MetersPerPixel(centerPosition->latitude, state.zoom)};
+        double ringSpacing{};
+        if (home) {
+            const ImVec2 homePoint{toScreen(*home)};
+            ringSpacing = map::NiceScaleMeters(radius * 0.5 * metersPerPixel);
+            const float reach{std::hypot(homePoint.x - middle.x, homePoint.y - middle.y) + radius};
+            std::vector<ImVec2> ring(64);
+            for (int index{1}; index <= 24; index++) {
+                const float ringRadius{static_cast<float>(index * ringSpacing / metersPerPixel)};
+                if (ringRadius > reach)
+                    break;
+                for (size_t i{}; i < ring.size(); i++) {
+                    const float angle{2 * std::numbers::pi_v<float> * static_cast<float>(i) / static_cast<float>(ring.size())};
+                    ring[i] = ImVec2(homePoint.x + std::cos(angle) * ringRadius, homePoint.y + std::sin(angle) * ringRadius);
+                }
+                AddPolylineInCircle(draw, ring, true, middle, radius, IM_COL32(255, 255, 255, radar ? 70 : 85), 1.2f * scale);
+            }
+        }
+
+        // The flight path.
+        const auto& track{tracker.Track()};
+        if (track.size() >= 2) {
+            std::vector<ImVec2> points;
+            points.reserve(track.size() + 1);
+            for (const nav::Position& position : track)
+                points.push_back(toScreen(position));
+            if (fix)
+                points.push_back(toScreen(fix->position));
+            AddPolylineInCircle(draw, points, false, middle, radius - 1, IM_COL32(0, 0, 0, 140), 4.0f * scale);
+            AddPolylineInCircle(draw, points, false, middle, radius - 1, U32(Cyan), 2.0f * scale);
+        }
+
+        // The ring spacing, at the bottom.
+        if (ringSpacing > 0) {
+            ImFont* font{ui::fonts.bold};
+            const float fontSize{font->FontSize * 0.72f};
+            const std::string label{map::FormatScale(ringSpacing, map::ScaleInFeet(ringSpacing)) + " rings"};
+            const ImVec2 labelSize{font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, label.c_str())};
+            const ImVec2 at{middle.x - labelSize.x / 2, middle.y + radius - labelSize.y - 9 * scale};
+            draw->AddRectFilled(ImVec2(at.x - 6 * scale, at.y - 1 * scale), ImVec2(at.x + labelSize.x + 6 * scale, at.y + labelSize.y + 1 * scale), IM_COL32(0, 0, 0, 150), labelSize.y);
+            draw->AddText(font, fontSize, at, IM_COL32(255, 255, 255, 230), label.c_str());
+        }
+        // Home, or a home marker on the rim pointing the way to it.
+        if (home) {
+            ImVec2 homePoint{toScreen(*home)};
+            const float away{std::hypot(homePoint.x - middle.x, homePoint.y - middle.y)};
+            const float rim{radius - 13 * scale};
+            if (away > rim) {
+                homePoint = ImVec2(middle.x + (homePoint.x - middle.x) / away * rim, middle.y + (homePoint.y - middle.y) / away * rim);
+                state.homeOnEdge = true;
+            }
+            DrawIconMarker(draw, homePoint, ICON_HOUSE, Green, 0.68f);
+        }
+        if (fix) {
+            DrawPlaneMarker(draw, middle, 15 * scale, planeHeading.value_or(fix->headingDegrees), tracker.HasLiveFix() ? IM_COL32_WHITE : U32(Amber));
+        } else if (lastKnown) {
+            DrawIconMarker(draw, middle, ICON_LOCATION_DOT, Amber, 0.68f);
+        }
+
+    } else {
+        ImFont* font{ui::fonts.bold};
+        const float fontSize{font->FontSize * 0.85f};
+        const char* text{"Waiting for GPS"};
+        const ImVec2 textSize{font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, text)};
+        draw->AddText(font, fontSize, ImVec2(middle.x - textSize.x / 2, middle.y - textSize.y / 2), U32(TextDim), text);
+    }
+
+    // Rim, with north marked at the top.
+    draw->AddCircle(middle, radius, IM_COL32(255, 255, 255, 150), Segments, 2.0f * scale);
+    {
+        ImFont* font{ui::fonts.bold};
+        const float fontSize{font->FontSize * 0.82f};
+        const ImVec2 textSize{font->CalcTextSizeA(fontSize, FLT_MAX, 0.0f, "N")};
+        const ImVec2 at{middle.x, middle.y - radius};
+        draw->AddCircleFilled(at, textSize.y * 0.68f, IM_COL32(16, 20, 26, 235), 20);
+        draw->AddCircle(at, textSize.y * 0.68f, IM_COL32(255, 255, 255, 170), 20, 1.5f * scale);
+        draw->AddText(font, fontSize, ImVec2(at.x - textSize.x / 2, at.y - textSize.y / 2), IM_COL32(255, 255, 255, 235), "N");
+    }
+    ImGui::End();
+}
+
+/**
  * @brief The Map card in the control panel: open the map, and what's saved for offline use.
  */
 static void DrawMapCard(map::TileStore& tiles, bool& openMap) {
@@ -1802,6 +2108,7 @@ static int RunDeckTX(int argv, char** args) {
     const std::filesystem::path mapCachePath{trackerSavePath.empty() ? std::filesystem::path{"maps"} : trackerSavePath.parent_path() / "maps"};
     std::optional<map::TileStore> tiles;
     tiles.emplace(renderer, mapCachePath);
+    MiniMapState miniMap;
     MapState mapState;
     if (settings.mapLatitude != 0.0 || settings.mapLongitude != 0.0)
         mapState.zoom = settings.mapZoom; // Otherwise it opens on the whole country, ready to find the field.
@@ -1924,6 +2231,7 @@ static int RunDeckTX(int argv, char** args) {
         ImGui::NewFrame();
 
         const ImGuiViewport* viewport{ImGui::GetMainViewport()};
+        miniMap.shown = false;
 
         if (fpvView) {
             /* FPV view: the video fills the screen, with see-through status panels in the corners. */
@@ -1936,6 +2244,14 @@ static int RunDeckTX(int argv, char** args) {
 
             if (showControlsOverlay)
                 controls.DrawFpvOverlay(viewport);
+
+            if (settings.showMiniMap) {
+                bool openMap{};
+                tiles->BeginFrame();
+                DrawMiniMap(miniMap, *tiles, settings, tracker, planeHeading, viewport, settings.showInstruments && instruments.altitudeFeet.has_value(), openMap);
+                if (openMap)
+                    fpvView = false, mapView = true;
+            }
 
             if (!video.HasRecentVideo()) {
                 std::string message{!video.status.empty() ? video.status : (video.IsOpen() ? "No video signal" : "No video receiver found")};
@@ -1954,16 +2270,24 @@ static int RunDeckTX(int argv, char** args) {
             ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - margin, viewport->WorkPos.y + viewport->WorkSize.y - margin), ImGuiCond_Always, ImVec2(1.0f, 1.0f));
             ImGui::SetNextWindowBgAlpha(0.62f);
             if (ImGui::Begin("FPV Exit", nullptr, OverlayFlags)) {
-                if (ImGui::Button(showControlsOverlay ? ICON_EYE_SLASH "  Controls (X)" : ICON_EYE "  Controls (X)"))
+                // Shorter names on narrow windows, so the buttons stay clear of the sticks.
+                const bool compact{viewport->WorkSize.x < 1100 * uiScale};
+                auto label{[&](bool shown, const char* hiddenIcon, const char* name, const char* shortName, const char* id) {
+                    return fmt::format("{}  {}###{}", shown ? ICON_EYE_SLASH : hiddenIcon, compact ? shortName : name, id);
+                }};
+                if (ImGui::Button(label(showControlsOverlay, ICON_EYE, "Controls (X)", "Sticks (X)", "controls").c_str()))
                     showControlsOverlay = !showControlsOverlay;
                 ImGui::SameLine();
-                if (ImGui::Button(settings.showInstruments ? ICON_EYE_SLASH "  Instruments" : ICON_COMPASS "  Instruments"))
+                if (ImGui::Button(label(settings.showInstruments, ICON_COMPASS, "Instruments", "Gauges", "instruments").c_str()))
                     settings.showInstruments = !settings.showInstruments;
+                ImGui::SameLine();
+                if (ImGui::Button(label(settings.showMiniMap, ICON_LOCATION_DOT, "Mini map", "Mini map", "mini map").c_str()))
+                    settings.showMiniMap = !settings.showMiniMap;
                 ImGui::SameLine();
                 if (ImGui::Button(ICON_MAP "  Map (B)"))
                     fpvView = false, mapView = true;
                 ImGui::SameLine();
-                if (ui::PrimaryButton(ICON_XMARK "  Exit FPV (Y)"))
+                if (ui::PrimaryButton(compact ? ICON_XMARK "  Exit (Y)###exit" : ICON_XMARK "  Exit FPV (Y)###exit"))
                     fpvView = false;
             }
             ImGui::End();
@@ -2152,6 +2476,8 @@ static int RunDeckTX(int argv, char** args) {
                     ImGui::AlignTextToFramePadding();
                     ui::Checkbox("Controls on video (X)", &showControlsOverlay);
                     ui::Checkbox("Flight instruments on video", &settings.showInstruments);
+                    ImGui::SameLine(0, 18 * uiScale);
+                    ui::Checkbox("Mini map on video", &settings.showMiniMap);
                     if (ImGui::TreeNodeEx(ICON_SLIDERS "  Horizon direction", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen)) {
                         ui::Hint("With the propeller off, tilt the plane nose up: the horizon line should move down. Bank right: the horizon should tilt left side down. If either goes the wrong way, flip it here.");
                         ui::Checkbox("Flip pitch (ArduPilot)", &settings.flipPitch);

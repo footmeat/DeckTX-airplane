@@ -1,18 +1,17 @@
-DeckTX for Windows - airplane build (version 11)
+DeckTX for Windows - airplane build (version 12)
 ================================================
 
-This is the same airplane build of DeckTX you run on the Steam Deck (version 11),
+This is the same airplane build of DeckTX you run on the Steam Deck (version 12),
 ported to Windows 10 and 11 (64-bit). It flies the plane with a game controller
 through your ELRS TX module, and shows FPV video from a USB video receiver or
 capture card.
 
-What's new in version 11
+What's new in version 12
 ------------------------
-  A live map of where the plane is, with maps you can save at home for a field with no
-  internet, and flight instruments (horizon, heading, speed and height) on the FPV
-  view. See "Map" and "Flight instruments" below.
-  Version 10 gave DeckTX its new look: a modern font with icons, rounded cards and a
-  status bar across the top.
+  A mini map in the corner of the FPV view, with the plane, its path and home. See
+  "Mini map" below.
+  Version 11 added the live map, with maps you can save at home for a field with no
+  internet, and flight instruments (horizon, heading, speed and height) on the FPV view.
 
 Starting it
 -----------
@@ -134,6 +133,16 @@ Flight instruments (version 11)
   down, like the view from a real cockpit. If either goes the wrong way, flip it under
   "Horizon direction" in the FPV video card. INAV needs no flip; ArduPilot flight
   controllers usually need "Flip pitch".
+
+Mini map (version 12)
+---------------------
+  The FPV view has a small round map in the bottom right corner: north up, the plane in
+  the middle, its path, and home with rings around it (the label says how far apart the
+  rings are). It zooms out by itself to keep home in view. Past about 2 miles, home sits
+  on the edge of the circle, in the direction of home.
+  Click it to open the full map. Hide or show it with the "Mini map" button in the FPV
+  view, or "Mini map on video" in the FPV video card. It uses the same saved maps and
+  layer (Satellite, Topo or Radar) as the full map, so save your field first.
 
 Updates (version 9)
 -------------------

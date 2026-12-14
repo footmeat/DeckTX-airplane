@@ -1,4 +1,4 @@
-DeckTX - airplane throttle build, version 11
+DeckTX - airplane throttle build, version 12
 ============================================
 
 This is DeckTX by Mark Collins (PixelyIon), based on its release v6 (commit efa02a6),
@@ -65,6 +65,7 @@ built for the Steam Deck with changes for fixed-wing planes:
 
   Version 11 adds a live map with offline maps for the field, and flight instruments on the
   FPV view (see below).
+  Version 12 adds a mini map to the FPV view.
 
 Controls (Mode 2)
 -----------------
@@ -131,6 +132,16 @@ Flight instruments (version 11)
   down, like the view from a real cockpit. If either goes the wrong way, flip it under
   "Horizon direction" in the FPV video card. INAV needs no flip; ArduPilot flight
   controllers usually need "Flip pitch".
+
+Mini map (version 12)
+---------------------
+  The FPV view has a small round map in the bottom right corner: north up, the plane in
+  the middle, its path, and home with rings around it (the label says how far apart the
+  rings are). It zooms out by itself to keep home in view. Past about 2 miles, home sits
+  on the edge of the circle, in the direction of home.
+  Tap it to open the full map. Hide or show it with the "Mini map" button in the FPV
+  view, or "Mini map on video" in the FPV video card. It uses the same saved maps and
+  layer (Satellite, Topo or Radar) as the full map, so save your field first.
 
 Updates (version 9)
 -------------------

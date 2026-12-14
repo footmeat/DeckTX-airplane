@@ -10,6 +10,7 @@
 struct Settings {
     bool showControlsOverlay{true}; //!< Sticks and switches over the FPV video.
     bool showInstruments{true}; //!< Horizon, heading and tapes over the FPV video.
+    bool showMiniMap{true}; //!< A small round map in the corner of the FPV video.
     bool flipPitch{}; //!< For flight controllers that send nose-up pitch as positive (ArduPilot); INAV sends nose-down.
     bool flipRoll{};
     int mapLayer{}; //!< 0 satellite, 1 topographic, 2 radar (no map images).
@@ -26,6 +27,8 @@ struct Settings {
                 file >> showControlsOverlay;
             else if (key == "showInstruments")
                 file >> showInstruments;
+            else if (key == "showMiniMap")
+                file >> showMiniMap;
             else if (key == "flipPitch")
                 file >> flipPitch;
             else if (key == "flipRoll")
@@ -59,7 +62,7 @@ struct Settings {
         {
             std::ofstream file{temporary, std::ios::trunc};
             file.precision(10);
-            file << "showControlsOverlay " << showControlsOverlay << "\nshowInstruments " << showInstruments << "\nflipPitch " << flipPitch
+            file << "showControlsOverlay " << showControlsOverlay << "\nshowInstruments " << showInstruments << "\nshowMiniMap " << showMiniMap << "\nflipPitch " << flipPitch
                  << "\nflipRoll " << flipRoll << "\nmapLayer " << mapLayer << "\nmapZoom " << mapZoom << "\nmapLatitude " << mapLatitude
                  << "\nmapLongitude " << mapLongitude << "\n";
             if (!file)
