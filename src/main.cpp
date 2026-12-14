@@ -58,6 +58,26 @@ constexpr const char* PlugVideoLong{"No video receiver detected. Plug a UVC vide
  * @brief Reads the Steam Deck's controls and turns them into RC channels. Update() runs every frame whatever is on
  * screen, so the plane gets its controls in every view; DrawUi() only draws them.
  */
+/**
+ * @return A short description of the sensitivity settings, like "Sport: 85% rate, 25% expo".
+ */
+static std::string SensitivitySummary(const Sensitivity& sensitivity) {
+    std::string text;
+    if (const SensitivityPreset* preset{MatchingPreset(sensitivity)})
+        text = fmt::format("{}: {}% rate, {}", preset->name, preset->rate, preset->expo ? fmt::format("{}% expo", preset->expo) : std::string{"no expo"});
+    else
+        text = fmt::format("Custom: rate {}/{}/{}%, expo {}/{}/{}% (roll/pitch/yaw)", sensitivity.roll.rate, sensitivity.pitch.rate, sensitivity.yaw.rate, sensitivity.roll.expo, sensitivity.pitch.expo, sensitivity.yaw.expo);
+    std::string reversed;
+    for (const auto& [name, axis] : {std::pair{"roll", &sensitivity.roll}, std::pair{"pitch", &sensitivity.pitch}, std::pair{"yaw", &sensitivity.yaw}})
+        if (axis->reverse)
+            reversed += reversed.empty() ? name : fmt::format(", {}", name);
+    if (!reversed.empty())
+        text += fmt::format(" · reversed: {}", reversed);
+    if (sensitivity.throttleLimit < 100)
+        text += fmt::format(" · throttle up to {}%", sensitivity.throttleLimit);
+    return text;
+}
+
 class Controls {
   private:
     SDL_Gamepad* gamepad{};
@@ -72,6 +92,7 @@ class Controls {
     bool fpvTogglePressed{}; //!< Set when the FPV view button (Y) is pressed, cleared by TakeFpvTogglePress().
     bool overlayTogglePressed{}; //!< Set when the controls overlay button (X) is pressed, cleared by TakeOverlayTogglePress().
     bool mapTogglePressed{}; //!< Set when the map button (B) is pressed, cleared by TakeMapTogglePress().
+    std::array<float, 4> inputs{}; //!< See Inputs().
 
   public:
     static constexpr u16 CrsfChannelMin{172 + 5}, CrsfChannelMid{992}, CrsfChannelMax{1811 - 5}, CrsfChannelDiff{CrsfChannelMax - CrsfChannelMin};
@@ -131,9 +152,17 @@ class Controls {
     }
 
     /**
-     * @brief Reads the gamepad and computes the channels.
+     * @return The stick and trigger positions from the latest Update(), before sensitivity, in channel order (roll,
+     * pitch, throttle, yaw): sticks from -1 to 1 with right and up positive, the trigger from 0 to 1.
      */
-    const std::optional<crsf::RcChannelsData>& Update() {
+    const std::array<float, 4>& Inputs() const {
+        return inputs;
+    }
+
+    /**
+     * @brief Reads the gamepad and computes the channels, through the sensitivity settings.
+     */
+    const std::optional<crsf::RcChannelsData>& Update(const Sensitivity& sensitivity) {
         SDL_LockJoysticks();
         SCOPE_EXIT(SDL_UnlockJoysticks());
 
@@ -188,38 +217,31 @@ class Controls {
         if (buttonStates[SDL_GAMEPAD_BUTTON_EAST].pressed && !mapButtonWasPressed)
             mapTogglePressed = true;
 
-        constexpr u16 StickDeadzone{2000}, TriggerDeadzone{100};
+        constexpr i32 TriggerDeadzone{100};
 
-        auto getAxisValue{[&](SDL_GamepadAxis axis, bool invert = false) -> u16 {
-            i16 inputValue{SDL_GetGamepadAxis(gamepad, axis)};
-            if (invert) {
-                if (inputValue == INT16_MIN)
-                    inputValue = INT16_MAX;
-                else
-                    inputValue *= -1;
-            }
-            if (abs(inputValue) < StickDeadzone)
-                return CrsfChannelMid;
-
-            // Shift the input value from -32768 to 32767 (signed 16-bit) to 0 to 65535 (unsigned 16-bit)
-            u32 unsignedValue{static_cast<u32>(inputValue) + (INT16_MAX + 1)};
-
-            // Scale the shifted value to the CRSF range
-            u32 crsfValue{((unsignedValue * CrsfChannelDiff) / UINT16_MAX) + CrsfChannelMin};
-
-            return static_cast<uint16_t>(crsfValue);
+        // Each axis from -1 to 1 (the trigger from 0 to 1), with up on the stick positive.
+        auto stick{[&](SDL_GamepadAxis axis, bool upIsNegative = false) {
+            const float value{std::max(static_cast<float>(SDL_GetGamepadAxis(gamepad, axis)) / INT16_MAX, -1.0f)};
+            return upIsNegative ? -value : value;
         }};
+        auto trigger{[&](SDL_GamepadAxis axis) {
+            const i32 value{SDL_GetGamepadAxis(gamepad, axis)};
+            return value < TriggerDeadzone ? 0.0f : std::min(static_cast<float>(value) / INT16_MAX, 1.0f);
+        }};
+        inputs = {stick(SDL_GAMEPAD_AXIS_RIGHTX), stick(SDL_GAMEPAD_AXIS_RIGHTY, true), trigger(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), stick(SDL_GAMEPAD_AXIS_LEFTX)};
 
+        // Through the sensitivity settings and onto the CRSF range.
+        auto centered{[&](float output) -> u16 {
+            const long value{std::lround(CrsfChannelMin + (output + 1.0f) / 2.0f * CrsfChannelDiff)};
+            return static_cast<u16>(std::clamp<long>(value, CrsfChannelMin, CrsfChannelMax));
+        }};
         /* Airplane throttle (patched): the right trigger alone drives the throttle, so releasing it is
          * motor off rather than the stock behaviour of resting at half throttle. The throttle is also
          * held at minimum unless it has been armed by toggling the left shoulder button (L1).
          */
-        auto getSingleTriggerValue{[&](SDL_GamepadAxis axis) -> u16 {
-            i32 inputValue{SDL_GetGamepadAxis(gamepad, axis)};
-            if (inputValue < TriggerDeadzone)
-                inputValue = 0;
-            u32 crsfValue{((static_cast<u32>(inputValue) * CrsfChannelDiff) / INT16_MAX) + CrsfChannelMin};
-            return static_cast<u16>(std::min<u32>(crsfValue, CrsfChannelMax));
+        auto throttle{[&](float output) -> u16 {
+            const long value{std::lround(CrsfChannelMin + output * CrsfChannelDiff)};
+            return static_cast<u16>(std::clamp<long>(value, CrsfChannelMin, CrsfChannelMax));
         }};
 
         auto getButtonToggle{[&](int button) -> u16 {
@@ -227,10 +249,10 @@ class Controls {
         }};
 
         crsf::RcChannelsData crsfChannels{};
-        crsfChannels.set(0, getAxisValue(SDL_GAMEPAD_AXIS_RIGHTX));
-        crsfChannels.set(1, getAxisValue(SDL_GAMEPAD_AXIS_RIGHTY, true));
-        crsfChannels.set(2, Armed() ? getSingleTriggerValue(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) : CrsfChannelMin);
-        crsfChannels.set(3, getAxisValue(SDL_GAMEPAD_AXIS_LEFTX));
+        crsfChannels.set(0, centered(StickOutput(inputs[0], sensitivity.roll, sensitivity.deadzone)));
+        crsfChannels.set(1, centered(StickOutput(inputs[1], sensitivity.pitch, sensitivity.deadzone)));
+        crsfChannels.set(2, Armed() ? throttle(ThrottleOutput(inputs[2], sensitivity)) : CrsfChannelMin);
+        crsfChannels.set(3, centered(StickOutput(inputs[3], sensitivity.yaw, sensitivity.deadzone)));
         crsfChannels.set(4, getButtonToggle(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER));
         crsfChannels.set(5, getButtonToggle(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER));
         crsfChannels.set(6, getButtonToggle(SDL_GAMEPAD_BUTTON_START));
@@ -322,7 +344,10 @@ class Controls {
     /**
      * @brief Draws the Controls card: gamepad picker, arming state, the sticks and the channel bars.
      */
-    void DrawUi() {
+    /**
+     * @param openSensitivity Set when the stick sensitivity settings should open.
+     */
+    void DrawUi(const Sensitivity& sensitivity, bool& openSensitivity) {
         using namespace ui::color;
         const float scale{ui::Scale()};
         ui::BeginCard("controls", ICON_GAMEPAD, "Controls");
@@ -425,6 +450,16 @@ class Controls {
             ui::IconText(ICON_WARNING, Amber, "No controller connected");
             ui::Hint("Plug in or pair a controller. Its sticks and buttons show up here, so you can check them before flying.");
         }
+
+        // Stick sensitivity: what's set, and the button to change it.
+        ImGui::Dummy(ImVec2(0, 2 * scale));
+        if (ImGui::Button(ICON_SLIDERS "  Stick sensitivity"))
+            openSensitivity = true;
+        ImGui::SameLine(0, 12 * scale);
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushTextWrapPos(0.0f);
+        ImGui::TextColored(TextDim, "%s", SensitivitySummary(sensitivity).c_str());
+        ImGui::PopTextWrapPos();
 
         ui::EndCard();
     }
@@ -1389,6 +1424,223 @@ static constexpr double MapSaveRadiusMeters{1500.0}; //!< "Save area" covers thi
 static constexpr int MapSaveMinZoom{12};
 
 /**
+ * @brief Draws a control's response curve: stick position across, control position up, with the straight line for
+ * comparison, the dead zone shaded and a dot where the stick is now.
+ * @param centered Sticks run from -1 to 1 with the middle at the center; the throttle runs from 0 to 1.
+ * @param live The stick (or trigger) position now and the control it gives, if there's a controller.
+ */
+static void DrawResponseCurve(float side, bool centered, const std::function<float(float)>& curve, float deadzone, std::optional<std::pair<float, float>> live) {
+    using namespace ui::color;
+    const float scale{ui::Scale()};
+    ImDrawList* draw{ImGui::GetWindowDrawList()};
+    const ImVec2 topLeft{ImGui::GetCursorScreenPos()}, bottomRight{topLeft.x + side, topLeft.y + side};
+    const float inset{8 * scale}, span{side - 2 * inset};
+    const float low{centered ? -1.0f : 0.0f};
+    auto toScreen{[&](float x, float y) { return ImVec2(topLeft.x + inset + (x - low) / (1.0f - low) * span, bottomRight.y - inset - (y - low) / (1.0f - low) * span); }};
+
+    draw->AddRectFilled(topLeft, bottomRight, U32(Background), 10 * scale);
+    draw->AddRect(topLeft, bottomRight, U32(CardBorder), 10 * scale, 0, 1.0f * scale);
+    const ImU32 grid{IM_COL32(255, 255, 255, 20)};
+    for (int i{1}; i < 4; i++) {
+        const float t{low + (1.0f - low) * static_cast<float>(i) / 4};
+        draw->AddLine(toScreen(t, low), toScreen(t, 1.0f), grid, 1.0f * scale);
+        draw->AddLine(toScreen(low, t), toScreen(1.0f, t), grid, 1.0f * scale);
+    }
+    if (centered && deadzone > 0)
+        draw->AddRectFilled(toScreen(-deadzone, 1.0f), toScreen(deadzone, -1.0f), IM_COL32(255, 255, 255, 14));
+    draw->AddLine(toScreen(low, low), toScreen(1.0f, 1.0f), IM_COL32(255, 255, 255, 45), 1.5f * scale); // Straight, full throw.
+
+    std::array<ImVec2, 97> points;
+    for (size_t i{}; i < points.size(); i++) {
+        const float x{low + (1.0f - low) * static_cast<float>(i) / static_cast<float>(points.size() - 1)};
+        points[i] = toScreen(x, curve(x));
+    }
+    draw->AddPolyline(points.data(), static_cast<int>(points.size()), U32(Accent), ImDrawFlags_None, 2.5f * scale);
+
+    if (live) {
+        const ImVec2 dot{toScreen(std::clamp(live->first, low, 1.0f), std::clamp(live->second, low, 1.0f))};
+        draw->AddLine(ImVec2(dot.x, toScreen(0, centered ? 0.0f : low).y), dot, U32(Amber, 0.5f), 1.0f * scale);
+        draw->AddCircleFilled(dot, 7 * scale, U32(Amber, 0.25f), 24);
+        draw->AddCircleFilled(dot, 4.5f * scale, U32(Amber), 24);
+    }
+    ImGui::Dummy(ImVec2(side, side));
+}
+
+/**
+ * @brief A percentage slider with its name on the left, sized for a finger.
+ * @return If it changed.
+ */
+static bool PercentSlider(const char* label, int* value, int min, int max, float labelWidth) {
+    const float scale{ui::Scale()};
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(labelWidth);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10 * scale, 9 * scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, 22 * scale);
+    // The value beside the slider rather than on it, where the handle would cover it.
+    const float valueWidth{ImGui::CalcTextSize("100%").x + 10 * scale};
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - valueWidth);
+    const bool changed{ImGui::SliderInt(fmt::format("##{}", label).c_str(), value, min, max, "", ImGuiSliderFlags_AlwaysClamp)};
+    ImGui::PopStyleVar(2);
+    ImGui::SameLine(0, 0);
+    const std::string text{fmt::format("{}%", *value)};
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + valueWidth - ImGui::CalcTextSize(text.c_str()).x);
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushFont(ui::fonts.bold);
+    ImGui::TextUnformatted(text.c_str());
+    ImGui::PopFont();
+    return changed;
+}
+
+/**
+ * @brief The stick sensitivity settings: presets, then rate, expo and reverse for roll, pitch and yaw, the throttle's
+ * limit and expo, and the stick dead zone, each with its response curve and the stick's position on it. Changes apply
+ * at once; they're locked while the throttle is armed.
+ */
+static void DrawSensitivityView(Sensitivity& sensitivity, const Controls& controls, const ImGuiViewport* viewport, bool& close) {
+    using namespace ui::color;
+    const float scale{ui::Scale()};
+    const bool armed{controls.Armed()};
+    const bool live{controls.HasGamepad() && controls.Channels().has_value()};
+    const auto& inputs{controls.Inputs()};
+
+    ImGui::SetNextWindowPos(viewport->WorkPos);
+    ImGui::SetNextWindowSize(viewport->WorkSize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20 * scale, 14 * scale));
+    ImGui::Begin("Stick sensitivity", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground);
+    ImGui::PopStyleVar();
+
+    // Title, presets, done.
+    ImGui::PushFont(ui::fonts.title);
+    ImGui::TextColored(Accent, ICON_SLIDERS);
+    ImGui::SameLine();
+    ImGui::TextUnformatted("Stick sensitivity");
+    ImGui::PopFont();
+    {
+        const char* done{ICON_CHECK "  Done (B)"};
+        const char* reset{ICON_ROTATE "  Reset to defaults"};
+        const float padding{ImGui::GetStyle().FramePadding.x * 2};
+        const float doneWidth{ImGui::CalcTextSize(done).x + padding}, resetWidth{ImGui::CalcTextSize(reset).x + padding};
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - doneWidth - resetWidth - 10 * scale);
+        ImGui::BeginDisabled(armed);
+        // Back to the defaults, after asking.
+        if (ImGui::Button(reset))
+            ImGui::OpenPopup("Reset sensitivity");
+        if (ImGui::BeginPopup("Reset sensitivity")) {
+            ImGui::TextUnformatted("Put every sensitivity setting back to the default?");
+            ui::Hint("Full rate, no expo, nothing reversed, 6%% dead zone, throttle up to 100%%.");
+            if (ui::DangerButton("Reset")) {
+                sensitivity = Sensitivity{};
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel"))
+                ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        ImGui::EndDisabled();
+        ImGui::SameLine(0, 10 * scale);
+        if (ui::PrimaryButton(done))
+            close = true;
+    }
+
+    if (armed) {
+        ImGui::PushFont(ui::fonts.bold);
+        ui::IconText(ICON_LOCK_OPEN, Red, "Throttle armed: disarm (" ArmButton ") to change sensitivity");
+        ImGui::PopFont();
+    } else {
+        ui::Hint("Rate is how far the controls move at full stick. Expo makes small stick movements gentler and keeps the full throw. Changes are sent to the plane right away.");
+    }
+    ImGui::BeginDisabled(armed);
+
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(TextDim, "Presets");
+    ImGui::SameLine(0, 12 * scale);
+    const SensitivityPreset* matching{MatchingPreset(sensitivity)};
+    for (const SensitivityPreset& preset : SensitivityPresets) {
+        const bool current{matching == &preset};
+        if (current ? ui::PrimaryButton(fmt::format(ICON_CHECK "  {}", preset.name).c_str()) : ImGui::Button(preset.name))
+            ApplyPreset(sensitivity, preset);
+        ImGui::SameLine(0, 8 * scale);
+    }
+    ImGui::TextColored(TextDim, "%s", matching ? matching->description : "Custom: roll, pitch and yaw set separately");
+
+    // The four controls, in two columns when there's room.
+    ImGui::BeginChild("sensitivity body", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    const ImVec2 available{ImGui::GetContentRegionAvail()};
+    const float gutter{16 * scale};
+    const bool twoColumns{available.x >= 900 * scale};
+    const float columnWidth{twoColumns ? std::floor((available.x - gutter) / 2) : available.x};
+    const float curveSide{std::clamp(columnWidth * 0.26f, 120 * scale, 150 * scale)};
+    const float labelWidth{64 * scale};
+
+    auto percent{[](float value) { return static_cast<int>(std::lround(value * 100.0f)); }};
+    auto axisCard{[&](const char* id, const char* icon, const char* title, const char* where, AxisSensitivity& axis, int input) {
+        ui::BeginCard(id, icon, title, where);
+        auto curve{[&](float x) { return StickOutput(x, axis, sensitivity.deadzone); }};
+        const float stick{inputs[input]};
+        DrawResponseCurve(curveSide, true, curve, static_cast<float>(sensitivity.deadzone) / 100.0f, live ? std::optional{std::pair{stick, curve(stick)}} : std::nullopt);
+        ImGui::SameLine(0, 16 * scale);
+        ImGui::BeginGroup();
+        PercentSlider("Rate", &axis.rate, Sensitivity::MinRate, Sensitivity::MaxRate, labelWidth);
+        PercentSlider("Expo", &axis.expo, 0, Sensitivity::MaxExpo, labelWidth);
+        ui::Checkbox(fmt::format("Reverse##{}", id).c_str(), &axis.reverse);
+        if (axis.reverse)
+            ImGui::TextColored(Amber, ICON_WARNING "  Reversed: check it moves the right way");
+        else if (live)
+            ImGui::TextColored(TextDim, "Stick %+d%%  " ICON_ARROW_RIGHT "  sends %+d%%", percent(stick), percent(curve(stick)));
+        else
+            ImGui::TextColored(TextDim, "At full stick: %d%% of the throw", axis.rate);
+        ImGui::EndGroup();
+        ui::EndCard();
+    }};
+    auto throttleCard{[&] {
+        ui::BeginCard("sens throttle", ICON_GAUGE, "Throttle", ThrottleTrigger " trigger");
+        auto curve{[&](float x) { return ThrottleOutput(x, sensitivity); }};
+        const float trigger{inputs[2]};
+        DrawResponseCurve(curveSide, false, curve, 0.0f, live ? std::optional{std::pair{trigger, curve(trigger)}} : std::nullopt);
+        ImGui::SameLine(0, 16 * scale);
+        ImGui::BeginGroup();
+        PercentSlider("Limit", &sensitivity.throttleLimit, Sensitivity::MinThrottleLimit, 100, labelWidth);
+        PercentSlider("Expo", &sensitivity.throttleExpo, 0, Sensitivity::MaxExpo, labelWidth);
+        ui::Hint("Limit caps the motor at a fully pulled trigger. Expo gives finer control at low throttle.");
+        if (live)
+            ImGui::TextColored(TextDim, "Trigger %d%%  " ICON_ARROW_RIGHT "  %d%% %s", percent(trigger), percent(curve(trigger)), armed ? "" : "(when armed)");
+        ImGui::EndGroup();
+        ui::EndCard();
+    }};
+    auto deadzoneCard{[&] {
+        ui::BeginCard("sens deadzone", ICON_CROSSHAIRS, "Stick dead zone");
+        PercentSlider("Size", &sensitivity.deadzone, 0, Sensitivity::MaxDeadzone, labelWidth);
+        ui::Hint("Ignored around the middle (shaded). Raise it if controls twitch at rest.");
+        ui::EndCard();
+    }};
+
+    ImGui::BeginChild("sensitivity left", ImVec2(columnWidth, 0), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoBackground);
+    axisCard("sens roll", ICON_PLANE, "Roll", "Right stick left/right", sensitivity.roll, 0);
+    axisCard("sens pitch", ICON_PLANE, "Pitch", "Right stick up/down", sensitivity.pitch, 1);
+    if (!twoColumns) {
+        axisCard("sens yaw", ICON_PLANE, "Yaw (rudder)", "Left stick left/right", sensitivity.yaw, 3);
+        throttleCard();
+        deadzoneCard();
+    }
+    ImGui::EndChild();
+    if (twoColumns) {
+        ImGui::SameLine(0, gutter);
+        ImGui::BeginChild("sensitivity right", ImVec2(columnWidth, 0), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoBackground);
+        axisCard("sens yaw", ICON_PLANE, "Yaw (rudder)", "Left stick left/right", sensitivity.yaw, 3);
+        throttleCard();
+        deadzoneCard();
+        ImGui::EndChild();
+    }
+
+    ImGui::EndChild();
+
+    ImGui::EndDisabled();
+    ImGui::End();
+}
+
+/**
  * @brief Draws a plane symbol pointing along a heading, where 0 is north.
  */
 static void DrawPlaneMarker(ImDrawList* draw, ImVec2 center, float size, double headingDegrees, ImU32 color) {
@@ -2108,6 +2360,7 @@ static int RunDeckTX(int argv, char** args) {
     const std::filesystem::path mapCachePath{trackerSavePath.empty() ? std::filesystem::path{"maps"} : trackerSavePath.parent_path() / "maps"};
     std::optional<map::TileStore> tiles;
     tiles.emplace(renderer, mapCachePath);
+    bool sensitivityView{}; //!< The stick sensitivity settings are open.
     MiniMapState miniMap;
     MapState mapState;
     if (settings.mapLatitude != 0.0 || settings.mapLongitude != 0.0)
@@ -2136,7 +2389,7 @@ static int RunDeckTX(int argv, char** args) {
         }
 
         // The controls are read and sent every frame, whatever is on screen.
-        controls.Update();
+        controls.Update(settings.sensitivity);
         if (manager)
             manager->SetChannels(controls.Channels());
 
@@ -2206,12 +2459,16 @@ static int RunDeckTX(int argv, char** args) {
         if (controls.TakeFpvTogglePress()) {
             fpvView = !fpvView;
             if (fpvView)
-                mapView = false;
+                mapView = false, sensitivityView = false;
         }
         if (controls.TakeMapTogglePress()) {
-            mapView = !mapView;
-            if (mapView)
-                fpvView = false;
+            if (sensitivityView && !fpvView && !mapView) {
+                sensitivityView = false; // B is "back" on the sensitivity settings.
+            } else {
+                mapView = !mapView;
+                if (mapView)
+                    fpvView = false;
+            }
         }
         if (controls.TakeOverlayTogglePress() && fpvView)
             showControlsOverlay = !showControlsOverlay;
@@ -2298,6 +2555,11 @@ static int RunDeckTX(int argv, char** args) {
             DrawFpvNavigation(tracker, flightMode, viewport, OverlayFlags);
             if (closeMap)
                 mapView = false;
+        } else if (sensitivityView) {
+            bool closeSensitivity{};
+            DrawSensitivityView(settings.sensitivity, controls, viewport, closeSensitivity);
+            if (closeSensitivity)
+                sensitivityView = false;
         } else {
             using namespace ui::color;
             ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -2499,7 +2761,7 @@ static int RunDeckTX(int argv, char** args) {
             const float leftWidth{twoColumns ? std::floor((available.x - gutter) * 0.56f) : available.x};
             ImGui::BeginChild("left column", ImVec2(leftWidth, available.y), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
             DrawUpdateCard(updater, manager.has_value(), installRequested, restartForUpdate);
-            controls.DrawUi();
+            controls.DrawUi(settings.sensitivity, sensitivityView);
             // When the plane may need finding (GPS lost, or a location saved before), its location comes first.
             const bool gpsFirst{tracker.GetLastKnown() && !tracker.HasLiveFix()};
             if (!twoColumns) {

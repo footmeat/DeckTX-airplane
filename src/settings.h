@@ -5,7 +5,10 @@
 
 #include <filesystem>
 #include <fstream>
+#include <utility>
 #include <string>
+
+#include "sensitivity.h"
 
 struct Settings {
     bool showControlsOverlay{true}; //!< Sticks and switches over the FPV video.
@@ -16,6 +19,7 @@ struct Settings {
     int mapLayer{}; //!< 0 satellite, 1 topographic, 2 radar (no map images).
     int mapZoom{15};
     double mapLatitude{}, mapLongitude{}; //!< Where the map was last looking, 0,0 when never opened.
+    Sensitivity sensitivity; //!< How the sticks and trigger move the controls.
 
     bool operator==(const Settings&) const = default;
 
@@ -41,6 +45,30 @@ struct Settings {
                 file >> mapLatitude;
             else if (key == "mapLongitude")
                 file >> mapLongitude;
+            else if (key == "rollRate")
+                file >> sensitivity.roll.rate;
+            else if (key == "rollExpo")
+                file >> sensitivity.roll.expo;
+            else if (key == "rollReverse")
+                file >> sensitivity.roll.reverse;
+            else if (key == "pitchRate")
+                file >> sensitivity.pitch.rate;
+            else if (key == "pitchExpo")
+                file >> sensitivity.pitch.expo;
+            else if (key == "pitchReverse")
+                file >> sensitivity.pitch.reverse;
+            else if (key == "yawRate")
+                file >> sensitivity.yaw.rate;
+            else if (key == "yawExpo")
+                file >> sensitivity.yaw.expo;
+            else if (key == "yawReverse")
+                file >> sensitivity.yaw.reverse;
+            else if (key == "stickDeadzone")
+                file >> sensitivity.deadzone;
+            else if (key == "throttleLimit")
+                file >> sensitivity.throttleLimit;
+            else if (key == "throttleExpo")
+                file >> sensitivity.throttleExpo;
             else
                 file.ignore(1024, '\n'); // A setting from a newer version.
             if (!file)
@@ -50,6 +78,7 @@ struct Settings {
             mapLayer = 0;
         if (mapZoom < 3 || mapZoom > 19)
             mapZoom = 15;
+        sensitivity.Clamp();
     }
 
     void Save(const std::filesystem::path& path) const {
@@ -65,6 +94,9 @@ struct Settings {
             file << "showControlsOverlay " << showControlsOverlay << "\nshowInstruments " << showInstruments << "\nshowMiniMap " << showMiniMap << "\nflipPitch " << flipPitch
                  << "\nflipRoll " << flipRoll << "\nmapLayer " << mapLayer << "\nmapZoom " << mapZoom << "\nmapLatitude " << mapLatitude
                  << "\nmapLongitude " << mapLongitude << "\n";
+            for (const auto& [name, axis] : {std::pair{"roll", &sensitivity.roll}, std::pair{"pitch", &sensitivity.pitch}, std::pair{"yaw", &sensitivity.yaw}})
+                file << name << "Rate " << axis->rate << "\n" << name << "Expo " << axis->expo << "\n" << name << "Reverse " << axis->reverse << "\n";
+            file << "stickDeadzone " << sensitivity.deadzone << "\nthrottleLimit " << sensitivity.throttleLimit << "\nthrottleExpo " << sensitivity.throttleExpo << "\n";
             if (!file)
                 return;
         }

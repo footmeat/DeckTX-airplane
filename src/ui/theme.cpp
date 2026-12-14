@@ -119,7 +119,7 @@ void Setup(float scale) {
     colors[ImGuiCol_ModalWindowDimBg] = ImVec4(0, 0, 0, 0.6f);
 }
 
-void BeginCard(const char* id, const char* icon, const char* title) {
+void BeginCard(const char* id, const char* icon, const char* title, const char* subtitle) {
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18 * uiScale, 16 * uiScale));
     ImGui::BeginChild(id, ImVec2(0, 0), ImGuiChildFlags_Border | ImGuiChildFlags_AutoResizeY | ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NoScrollbar);
     ImGui::PopStyleVar();
@@ -128,6 +128,10 @@ void BeginCard(const char* id, const char* icon, const char* title) {
     ImGui::SameLine();
     ImGui::TextUnformatted(title);
     ImGui::PopFont();
+    if (subtitle) {
+        ImGui::SameLine(0, 10 * uiScale);
+        ImGui::TextColored(color::TextDim, "%s", subtitle);
+    }
     ImGui::Dummy(ImVec2(0, 2 * uiScale));
 }
 

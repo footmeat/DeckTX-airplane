@@ -8,6 +8,6 @@ extern const unsigned char InterRegular[67016];
 extern const unsigned int InterRegularSize;
 extern const unsigned char InterSemiBold[67228];
 extern const unsigned int InterSemiBoldSize;
-extern const unsigned char IconsSolid[12744];
+extern const unsigned char IconsSolid[12960];
 extern const unsigned int IconsSolidSize;
 } // namespace ui::fontdata

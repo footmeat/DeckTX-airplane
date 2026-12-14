@@ -1,4 +1,4 @@
-DeckTX - airplane throttle build, version 12
+DeckTX - airplane throttle build, version 13
 ============================================
 
 This is DeckTX by Mark Collins (PixelyIon), based on its release v6 (commit efa02a6),
@@ -8,7 +8,8 @@ built for the Steam Deck with changes for fixed-wing planes:
   throttle sits at 50%. That is fine for some drones but dangerous for an airplane ESC.
 
   In this build:
-    - Throttle uses the RIGHT TRIGGER (R2) only. Released = motor off, full pull = full power.
+    - Throttle uses the RIGHT TRIGGER (R2) only. Released = motor off, full pull = full power
+      (or the throttle limit, if you set one under Stick sensitivity).
     - Throttle is held at minimum until you ARM it by pressing L1 (toggle). Press L1 again
       to disarm. The screen shows "THROTTLE SAFE" (green) or "THROTTLE ARMED" (red).
 
@@ -66,6 +67,8 @@ built for the Steam Deck with changes for fixed-wing planes:
   Version 11 adds a live map with offline maps for the field, and flight instruments on the
   FPV view (see below).
   Version 12 adds a mini map to the FPV view.
+  Version 13 adds stick sensitivity settings: rate, expo, reverse, throttle limit and
+  dead zone, with presets.
 
 Controls (Mode 2)
 -----------------
@@ -80,6 +83,26 @@ Controls (Mode 2)
   Y                       -> FPV video view on/off (not sent to the plane)
   X                       -> controls overlay on/off in the FPV view (not sent to the plane)
   B                       -> map on/off (not sent to the plane)
+
+Stick sensitivity (version 13)
+------------------------------
+  Tap "Stick sensitivity" in the Controls card to set how strongly the sticks move the
+  plane. Each control has a graph of its response, with a dot showing where your stick is
+  right now.
+    - Presets: Gentle (60% rate, 40% expo) for first flights, Sport (85%, 25%), and Full
+      (100%, no expo), which is how DeckTX has always worked and the default.
+    - Rate: how far the control surface moves at full stick. Lower is calmer.
+    - Expo: makes small stick movements gentler near the middle, but still reaches the
+      rate's full throw at the end of the stick.
+    - Reverse: flips a control's direction. If you use it, check on the bench that the
+      control surface moves the right way before flying.
+    - Throttle: Limit caps the motor at a fully pulled trigger; Expo gives finer control
+      at low throttle.
+    - Stick dead zone: stick movement this close to the middle is ignored (6% by
+      default). Raise it if the controls twitch with the sticks let go.
+  Changes are sent to the plane right away and kept between runs. They're locked while
+  the throttle is armed: disarm with L1 first. "Reset to defaults" puts everything
+  back. B or "Done" goes back.
 
 Map (version 11)
 ----------------

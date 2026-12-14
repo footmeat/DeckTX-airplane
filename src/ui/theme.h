@@ -58,6 +58,8 @@
 #define ICON_PLANE_UP "\xee\x88\xad"
 #define ICON_HOUSE_SIGNAL "\xee\x80\x92"
 #define ICON_MAGNIFYING_GLASS "\xef\x80\x82"
+#define ICON_CHECK "\xef\x80\x8c"
+#define ICON_ARROW_RIGHT "\xef\x81\xa1"
 
 namespace ui {
 /**
@@ -112,7 +114,7 @@ float Scale();
 /**
  * @brief Starts a rounded card with an icon and a title. Always call EndCard() after, whatever this returns.
  */
-void BeginCard(const char* id, const char* icon, const char* title);
+void BeginCard(const char* id, const char* icon, const char* title, const char* subtitle = nullptr);
 void EndCard();
 
 /**
