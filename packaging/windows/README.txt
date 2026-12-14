@@ -1,10 +1,18 @@
-DeckTX for Windows - airplane build (version 9)
-===============================================
+DeckTX for Windows - airplane build (version 10)
+================================================
 
-This is the same airplane build of DeckTX you run on the Steam Deck (version 9),
+This is the same airplane build of DeckTX you run on the Steam Deck (version 10),
 ported to Windows 10 and 11 (64-bit). It flies the plane with a game controller
 through your ELRS TX module, and shows FPV video from a USB video receiver or
 capture card.
+
+What's new in version 10
+------------------------
+  Version 10 has a new look: a modern font with icons, rounded cards in two columns
+  (one on narrow windows), a status bar across the top (armed or safe, connected,
+  link, battery, flight mode, version), live stick and channel displays, and cleaner
+  see-through panels on the FPV screen. When the plane's GPS signal is lost, its last
+  known location and QR code move to the top.
 
 Starting it
 -----------

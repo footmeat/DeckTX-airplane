@@ -1,5 +1,5 @@
-DeckTX - airplane throttle build, version 9
-===========================================
+DeckTX - airplane throttle build, version 10
+============================================
 
 This is DeckTX by Mark Collins (PixelyIon), based on its release v6 (commit efa02a6),
 built for the Steam Deck with changes for fixed-wing planes:
@@ -56,6 +56,12 @@ built for the Steam Deck with changes for fixed-wing planes:
   Version 8 adds the plane's GPS location and flight mode (see below).
 
   Version 9 updates itself (see below), so this is the last version to install by hand.
+
+  Version 10 has a new look: a modern font with icons, rounded cards in two columns
+  (one on narrow windows), a status bar across the top (armed or safe, connected,
+  link, battery, flight mode, version), live stick and channel displays, and cleaner
+  see-through panels on the FPV screen. When the plane's GPS signal is lost, its last
+  known location and QR code move to the top.
 
 Controls (Mode 2)
 -----------------

@@ -2,6 +2,8 @@
  * Copyright © Mark Collins
  */
 #include <algorithm>
+#include <cmath>
+#include <cfloat>
 #include <ctime>
 #include <filesystem>
 #include <numbers>
@@ -24,6 +26,7 @@
 #include "crsf/parameter.h"
 #include "serial/serial.h"
 #include "plane_tracker.h"
+#include "ui/theme.h"
 #include "update/updater.h"
 #include "qrcodegen/qrcodegen.hpp"
 #include "video_spec.h"
@@ -37,6 +40,15 @@ constexpr const char* PlugVideoLong{"No video receiver detected. Plug a UVC vide
 constexpr const char* PlugTxModuleHint{"Plug the TX module's USB-C into the Deck (through your hub) and power it from its XT30 port. It will appear here automatically."};
 constexpr const char* PlugVideoShort{"No video receiver found - plug it into the Deck's hub"};
 constexpr const char* PlugVideoLong{"No video receiver detected. Plug a UVC video receiver or capture card into the Deck's hub."};
+#endif
+
+// Button names in hints, as printed on the controller each platform is usually used with.
+#ifdef _WIN32
+#define ArmButton "LB"
+#define ThrottleTrigger "RT"
+#else
+#define ArmButton "L1"
+#define ThrottleTrigger "R2"
 #endif
 
 /**
@@ -212,77 +224,92 @@ class Controls {
     }
 
     /**
-     * @brief Draws what is being sent to the plane over the FPV video, laid out like a radio's two sticks: the left
-     * box is rudder (left/right) and throttle (up/down, from the right trigger), the right box is roll and pitch. The
-     * switches (Aux 2-4) light up underneath. It shows the channels as sent, so a disarmed throttle reads as zero.
+     * @brief Draws the two stick boxes and the switches, laid out like a radio: the left box is rudder (left/right)
+     * and throttle (up/down, from the right trigger), the right box is roll and pitch, and Aux 2-4 light up underneath.
+     * It shows the channels as sent, so a disarmed throttle reads as zero.
+     * @param box Side of each stick box in pixels.
+     * @param overVideo See-through boxes with white lines, for drawing over the FPV video.
+     */
+    void DrawSticks(float box, bool overVideo) const {
+        if (!channels)
+            return;
+        auto position{[&](int channel) {
+            return std::clamp(static_cast<float>(channels->get(channel) - CrsfChannelMin) / CrsfChannelDiff, 0.0f, 1.0f);
+        }};
+        using namespace ui::color;
+        ImDrawList* draw{ImGui::GetWindowDrawList()};
+        const float gap{box * 0.16f}, inset{box * 0.1f}, rounding{box * 0.1f}, scale{ui::Scale()};
+        const ImU32 boxFill{overVideo ? IM_COL32(10, 12, 16, 110) : U32(Background)};
+        const ImU32 boxEdge{overVideo ? IM_COL32(255, 255, 255, 70) : U32(CardBorder)};
+        const ImU32 grid{overVideo ? IM_COL32(255, 255, 255, 55) : IM_COL32(255, 255, 255, 22)};
+        const ImU32 stalk{overVideo ? IM_COL32(255, 255, 255, 210) : IM_COL32(255, 255, 255, 120)};
+        ImGui::PushFont(ui::fonts.bold);
+        const float lineHeight{ImGui::GetTextLineHeight()};
+        const ImVec2 origin{ImGui::GetCursorScreenPos()};
+
+        // x and y run from 0 to 1, with y = 1 at the top like a stick pushed forward.
+        auto drawStick{[&](ImVec2 topLeft, float x, float y, ImVec4 dotColor, const char* label) {
+            ImVec2 bottomRight{topLeft.x + box, topLeft.y + box};
+            ImVec2 center{topLeft.x + box / 2, topLeft.y + box / 2};
+            draw->AddRectFilled(topLeft, bottomRight, boxFill, rounding);
+            draw->AddRect(topLeft, bottomRight, boxEdge, rounding, 0, 1.5f * scale);
+            draw->AddLine(ImVec2(center.x, topLeft.y + inset), ImVec2(center.x, bottomRight.y - inset), grid, 1.0f * scale);
+            draw->AddLine(ImVec2(topLeft.x + inset, center.y), ImVec2(bottomRight.x - inset, center.y), grid, 1.0f * scale);
+            draw->AddCircle(center, box * 0.36f, grid, 48, 1.0f * scale);
+            ImVec2 dot{topLeft.x + inset + x * (box - 2 * inset), bottomRight.y - inset - y * (box - 2 * inset)};
+            draw->AddLine(center, dot, stalk, 2.0f * scale);
+            draw->AddCircleFilled(dot, box * 0.11f, U32(dotColor, 0.22f), 32);
+            draw->AddCircleFilled(dot, box * 0.065f, U32(dotColor), 32);
+            ImVec2 labelSize{ImGui::CalcTextSize(label)};
+            draw->AddText(ImVec2(center.x - labelSize.x / 2, bottomRight.y + lineHeight * 0.35f), U32(dotColor), label);
+        }};
+
+        const bool armed{Armed()};
+        std::string throttleLabel{armed ? fmt::format("THR {}%", static_cast<int>(Throttle() * 100.0f + 0.5f)) : std::string{"THR SAFE"}};
+        drawStick(origin, position(3), position(2), armed ? Red : Green, throttleLabel.c_str());
+        drawStick(ImVec2(origin.x + box + gap, origin.y), position(0), position(1), overVideo ? Text : Accent, "ROLL / PITCH");
+
+        // The switches, lit up when on.
+        const float totalWidth{box * 2 + gap}, rowTop{origin.y + box + lineHeight * 1.9f};
+        const float pillGap{gap * 0.5f}, pillWidth{(totalWidth - 2 * pillGap) / 3}, pillHeight{lineHeight * 1.45f};
+        constexpr std::array<const char*, 3> SwitchLabels{"Aux 2", "Aux 3", "Aux 4"};
+        for (int i{}; i < static_cast<int>(SwitchLabels.size()); i++) {
+            bool on{channels->get(5 + i) > CrsfChannelMin};
+            ImVec2 topLeft{origin.x + i * (pillWidth + pillGap), rowTop};
+            ImVec2 bottomRight{topLeft.x + pillWidth, rowTop + pillHeight};
+            draw->AddRectFilled(topLeft, bottomRight, on ? U32(Amber) : boxFill, pillHeight / 2);
+            if (!on)
+                draw->AddRect(topLeft, bottomRight, boxEdge, pillHeight / 2, 0, 1.5f * scale);
+            ImVec2 textSize{ImGui::CalcTextSize(SwitchLabels[i])};
+            draw->AddText(ImVec2(topLeft.x + (pillWidth - textSize.x) / 2, topLeft.y + (pillHeight - textSize.y) / 2), on ? U32(Background) : U32(TextDim), SwitchLabels[i]);
+        }
+        ImGui::Dummy(ImVec2(totalWidth, rowTop + pillHeight - origin.y));
+        ImGui::PopFont();
+    }
+
+    /**
+     * @brief Draws the sticks and switches over the FPV video, in the bottom-left corner.
      */
     void DrawFpvOverlay(const ImGuiViewport* viewport) const {
         if (!channels)
             return; // The status overlay already says there's no controller.
-
-        auto position{[&](int channel) {
-            return std::clamp(static_cast<float>(channels->get(channel) - CrsfChannelMin) / CrsfChannelDiff, 0.0f, 1.0f);
-        }};
-
-        const float box{std::clamp(viewport->WorkSize.y * 0.16f, 80.0f, 220.0f)}; // Side of each stick box.
-        const float gap{box * 0.16f}, inset{box * 0.1f}, rounding{box * 0.06f};
-        const ImU32 White{IM_COL32(255, 255, 255, 230)}, Faint{IM_COL32(255, 255, 255, 80)}, Dim{IM_COL32(255, 255, 255, 160)}, Shade{IM_COL32(0, 0, 0, 110)};
-        const ImU32 Red{IM_COL32(255, 77, 77, 255)}, Green{IM_COL32(77, 255, 77, 255)}, Yellow{IM_COL32(255, 217, 77, 255)};
-
-        ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 12, viewport->WorkPos.y + viewport->WorkSize.y - 12), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
-        ImGui::SetNextWindowBgAlpha(0.35f);
+        const float box{std::clamp(viewport->WorkSize.y * 0.16f, 80.0f, 240.0f)};
+        const float margin{16 * ui::Scale()};
+        ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + margin, viewport->WorkPos.y + viewport->WorkSize.y - margin), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+        ImGui::SetNextWindowBgAlpha(0.45f);
         constexpr ImGuiWindowFlags Flags{ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs};
-        if (ImGui::Begin("FPV Controls", nullptr, Flags)) {
-            ImGui::SetWindowFontScale(std::max(1.0f, box / 100.0f));
-            ImDrawList* draw{ImGui::GetWindowDrawList()};
-            const float lineHeight{ImGui::GetTextLineHeight()};
-            const ImVec2 origin{ImGui::GetCursorScreenPos()};
-
-            // x and y run from 0 to 1, with y = 1 at the top like a stick pushed forward.
-            auto drawStick{[&](ImVec2 topLeft, float x, float y, ImU32 dotColor, const char* label) {
-                ImVec2 bottomRight{topLeft.x + box, topLeft.y + box};
-                ImVec2 center{topLeft.x + box / 2, topLeft.y + box / 2};
-                draw->AddRectFilled(topLeft, bottomRight, Shade, rounding);
-                draw->AddRect(topLeft, bottomRight, Faint, rounding, 0, 2.0f);
-                draw->AddLine(ImVec2(center.x, topLeft.y + inset), ImVec2(center.x, bottomRight.y - inset), Faint);
-                draw->AddLine(ImVec2(topLeft.x + inset, center.y), ImVec2(bottomRight.x - inset, center.y), Faint);
-                ImVec2 dot{topLeft.x + inset + x * (box - 2 * inset), bottomRight.y - inset - y * (box - 2 * inset)};
-                draw->AddLine(center, dot, White, 2.0f);
-                draw->AddCircleFilled(dot, box * 0.075f, dotColor);
-                ImVec2 labelSize{ImGui::CalcTextSize(label)};
-                draw->AddText(ImVec2(center.x - labelSize.x / 2, bottomRight.y + lineHeight * 0.3f), dotColor, label);
-            }};
-
-            const bool armed{Armed()};
-            std::string throttleLabel{armed ? fmt::format("THR {}%", static_cast<int>(Throttle() * 100.0f + 0.5f)) : std::string{"THR SAFE"}};
-            drawStick(origin, position(3), position(2), armed ? Red : Green, throttleLabel.c_str());
-            drawStick(ImVec2(origin.x + box + gap, origin.y), position(0), position(1), White, "ROLL / PITCH");
-
-            // The switches, lit up when on.
-            const float totalWidth{box * 2 + gap}, rowTop{origin.y + box + lineHeight * 1.8f};
-            const float pillGap{gap * 0.5f}, pillWidth{(totalWidth - 2 * pillGap) / 3}, pillHeight{lineHeight * 1.5f};
-            constexpr std::array<const char*, 3> SwitchLabels{"Aux 2", "Aux 3", "Aux 4"};
-            for (int i{}; i < static_cast<int>(SwitchLabels.size()); i++) {
-                bool on{channels->get(5 + i) > CrsfChannelMin};
-                ImVec2 topLeft{origin.x + i * (pillWidth + pillGap), rowTop};
-                ImVec2 bottomRight{topLeft.x + pillWidth, rowTop + pillHeight};
-                draw->AddRectFilled(topLeft, bottomRight, on ? Yellow : Shade, rounding);
-                if (!on)
-                    draw->AddRect(topLeft, bottomRight, Faint, rounding, 0, 1.5f);
-                ImVec2 textSize{ImGui::CalcTextSize(SwitchLabels[i])};
-                draw->AddText(ImVec2(topLeft.x + (pillWidth - textSize.x) / 2, topLeft.y + (pillHeight - textSize.y) / 2), on ? IM_COL32(0, 0, 0, 255) : Dim, SwitchLabels[i]);
-            }
-            ImGui::Dummy(ImVec2(totalWidth, rowTop + pillHeight - origin.y));
-        }
+        if (ImGui::Begin("FPV Controls", nullptr, Flags))
+            DrawSticks(box, true);
         ImGui::End();
     }
 
     /**
-     * @brief Draws the gamepad picker, arming state and channel bars from the latest Update().
+     * @brief Draws the Controls card: gamepad picker, arming state, the sticks and the channel bars.
      */
-    void DrawUi(const char* heading) {
-        ImGui::Text("%s", heading);
-        ImGui::Indent();
+    void DrawUi() {
+        using namespace ui::color;
+        const float scale{ui::Scale()};
+        ui::BeginCard("controls", ICON_GAMEPAD, "Controls");
 
         SDL_LockJoysticks();
         SCOPE_EXIT(SDL_UnlockJoysticks());
@@ -290,7 +317,8 @@ class Controls {
         int joystickCount{};
         SDL_JoystickID* joysticks{SDL_GetGamepads(&joystickCount)};
         if (joysticks && joystickCount > 0) {
-            if (ImGui::BeginCombo("Gamepad", gamepad ? SDL_GetGamepadName(gamepad) : "")) {
+            ImGui::SetNextItemWidth(-FLT_MIN);
+            if (ImGui::BeginCombo("##gamepad", gamepad ? SDL_GetGamepadName(gamepad) : "Choose a controller")) {
                 for (int i{}; i < joystickCount; i++) {
                     SDL_JoystickID id{joysticks[i]};
                     if (ImGui::Selectable(SDL_GetGamepadNameForID(id), id == joystickId) && id != joystickId) {
@@ -305,40 +333,84 @@ class Controls {
         SDL_free(joysticks);
 
         if (gamepad && channels) {
-            if (Armed())
-                ImGui::TextColored(ImVec4(1.0f, 0.3f, 0.3f, 1.0f), "THROTTLE ARMED - right trigger controls the motor (press L1 to disarm)");
-            else
-                ImGui::TextColored(ImVec4(0.3f, 1.0f, 0.3f, 1.0f), "THROTTLE SAFE - motor held off (press L1 to arm)");
-
-            constexpr std::array<const char*, 8> channelLabels{"Roll", "Pitch", "Throttle", "Yaw", "Aux 1", "Aux 2", "Aux 3", "Aux 4"};
-            for (int i{}; i < channelLabels.size(); i++) {
-                float scaledValue{static_cast<float>(channels->get(i) - CrsfChannelMin) / CrsfChannelDiff};
-                ImGui::ProgressBar(scaledValue, ImVec2(0.0f, 0.0f), channelLabels[i]);
+            // Arming banner, the most important thing on the screen.
+            const bool armed{Armed()};
+            {
+                const ImVec4 tone{armed ? Red : Green};
+                ImDrawList* draw{ImGui::GetWindowDrawList()};
+                const ImVec2 topLeft{ImGui::GetCursorScreenPos()};
+                const float width{ImGui::GetContentRegionAvail().x};
+                ImGui::PushFont(ui::fonts.bold);
+                const float height{ImGui::GetTextLineHeight() * 2.4f};
+                draw->AddRectFilled(topLeft, ImVec2(topLeft.x + width, topLeft.y + height), U32(tone, 0.12f), 10 * scale);
+                draw->AddRect(topLeft, ImVec2(topLeft.x + width, topLeft.y + height), U32(tone, 0.45f), 10 * scale, 0, 1.0f * scale);
+                const float textY{topLeft.y + (height - ImGui::GetTextLineHeight()) / 2};
+                std::string headline{armed ? fmt::format(ICON_LOCK_OPEN "  THROTTLE ARMED  {}%", static_cast<int>(Throttle() * 100.0f + 0.5f)) : std::string{ICON_LOCK "  THROTTLE SAFE"}};
+                draw->AddText(ImVec2(topLeft.x + 14 * scale, textY), U32(tone), headline.c_str());
+                ImGui::PopFont();
+                const char* hint{armed ? ThrottleTrigger " controls the motor  ·  " ArmButton " to disarm" : "Motor held off  ·  press " ArmButton " to arm"};
+                const ImVec2 hintSize{ImGui::CalcTextSize(hint)};
+                draw->AddText(ImVec2(topLeft.x + width - hintSize.x - 14 * scale, topLeft.y + (height - hintSize.y) / 2), U32(TextDim), hint);
+                ImGui::Dummy(ImVec2(width, height));
             }
 
-            ImGui::Checkbox("Show Joystick Input", &showJoystickData);
+            // Sticks beside the channel bars when there's room, stacked otherwise.
+            const float box{std::clamp(ImGui::GetContentRegionAvail().x * 0.2f, 96.0f * scale, 150.0f * scale)};
+            const float sticksWidth{box * 2.16f};
+            const bool sideBySide{ImGui::GetContentRegionAvail().x > sticksWidth + 300 * scale};
+            ImGui::Dummy(ImVec2(0, 2 * scale));
+            ImGui::BeginGroup();
+            DrawSticks(box, false);
+            ImGui::EndGroup();
+            if (sideBySide)
+                ImGui::SameLine(0, 28 * scale);
+            ImGui::BeginGroup();
+            auto position{[&](int channel) {
+                return std::clamp(static_cast<float>(channels->get(channel) - CrsfChannelMin) / CrsfChannelDiff, 0.0f, 1.0f);
+            }};
+            auto centered{[&](const char* label, int channel) {
+                float value{position(channel)};
+                int percent{static_cast<int>(std::lround((value - 0.5f) * 200.0f))};
+                ui::ChannelBar(label, value, true, Accent, percent == 0 ? "0%" : fmt::format("{:+}%", percent).c_str());
+            }};
+            centered("Roll", 0);
+            centered("Pitch", 1);
+            ui::ChannelBar("Throttle", position(2), false, armed ? Red : TextDim, fmt::format("{}%", static_cast<int>(position(2) * 100.0f + 0.5f)).c_str());
+            centered("Yaw", 3);
+            ImGui::Dummy(ImVec2(0, 2 * scale));
+            ImGui::TextColored(TextDim, "Switches");
+            ImGui::SameLine(86 * scale);
+            constexpr std::array<const char*, 4> SwitchNames{"Arm", "Aux 2", "Aux 3", "Aux 4"};
+            for (int i{}; i < static_cast<int>(SwitchNames.size()); i++) {
+                bool on{channels->get(4 + i) > CrsfChannelMin};
+                if (i)
+                    ImGui::SameLine(0, 6 * scale);
+                ui::Pill(SwitchNames[i], on ? (i == 0 ? Red : Amber) : TextDim, on);
+            }
+            ImGui::EndGroup();
+
+            ImGui::Dummy(ImVec2(0, 2 * scale));
+            ui::Checkbox("Show raw controller input", &showJoystickData);
             if (showJoystickData) {
-                ImGui::Text("Name: %s", SDL_GetGamepadName(gamepad));
+                ImGui::TextColored(TextDim, "%s", SDL_GetGamepadName(gamepad));
                 for (int i{}; i < SDL_GAMEPAD_AXIS_MAX; i++) {
-                    ImGui::Text("Axis %d:", i);
-                    ImGui::Indent();
                     i16 signedValue{SDL_GetGamepadAxis(gamepad, static_cast<SDL_GamepadAxis>(i))};
                     u32 unsignedValue{static_cast<u32>(i32{signedValue} - (std::numeric_limits<i16>::min)())};
                     float value{static_cast<float>(unsignedValue) / (std::numeric_limits<u16>::max)()};
-                    ImGui::ProgressBar(value, ImVec2(-100, 0), fmt::format("Axis {}", i).c_str());
-                    ImGui::Unindent();
+                    ui::ChannelBar(fmt::format("Axis {}", i).c_str(), value, true, Cyan, fmt::format("{}", signedValue).c_str());
                 }
-
-                for (int i{}; i < buttonStates.size(); i++) {
-                    ImGui::Text("Button %d: %s%s", i, buttonStates[i].pressed ? "pressed " : "", buttonStates[i].toggled ? "toggled" : "");
-                }
+                std::string pressed;
+                for (int i{}; i < static_cast<int>(buttonStates.size()); i++)
+                    if (buttonStates[i].pressed || buttonStates[i].toggled)
+                        pressed += fmt::format("{}{}{}  ", i, buttonStates[i].pressed ? " down" : "", buttonStates[i].toggled ? " on" : "");
+                ui::Hint("Buttons: %s", pressed.empty() ? "none" : pressed.c_str());
             }
         } else {
-            ImGui::Text("No joystick connected");
+            ui::IconText(ICON_WARNING, Amber, "No controller connected");
+            ui::Hint("Plug in or pair a controller. Its sticks and buttons show up here, so you can check them before flying.");
         }
 
-        ImGui::Unindent();
-        ImGui::Separator();
+        ui::EndCard();
     }
 };
 
@@ -744,6 +816,9 @@ class ElrsManager {
         std::optional<crsf::GpsData> gps; //!< The latest GPS report however old it is, so the last position is kept.
         std::chrono::steady_clock::time_point gpsTime{}; //!< When the GPS report arrived.
         std::optional<std::string> flightMode;
+        std::optional<std::string> moduleName; //!< The TX module's name, such as "RadioMaster Ranger Nano".
+        std::optional<std::string> rfMode; //!< The radio's packet rate, such as "LORA 150Hz".
+        std::optional<int> txPowerMw;
     };
 
     /**
@@ -763,6 +838,13 @@ class ElrsManager {
         hud.gpsTime = gpsTime;
         if (!flightMode.empty() && now - flightModeTime < MaxAge)
             hud.flightMode = flightMode;
+        if (linkStatistics) {
+            hud.rfMode = linkStatistics->RfMode();
+            hud.txPowerMw = linkStatistics->UplinkTxPower();
+        }
+        for (const crsf::Device& device : devices)
+            if (device.address == crsf::Address::CrsfTransmitter)
+                hud.moduleName = device.name;
         return hud;
     }
 
@@ -916,18 +998,18 @@ class ElrsManager {
 };
 
 /**
- * @return The colour a flight mode is shown in: autopilot modes in blue, warnings in yellow, failsafe in red.
+ * @return The colour a flight mode is shown in: autopilot modes in cyan, warnings in amber, failsafe in red.
  */
 static ImVec4 FlightModeColor(nav::ModeKind kind) {
     switch (kind) {
         case nav::ModeKind::Autopilot:
-            return ImVec4(0.4f, 0.85f, 1.0f, 1.0f);
+            return ui::color::Cyan;
         case nav::ModeKind::Warning:
-            return ImVec4(1.0f, 0.85f, 0.3f, 1.0f);
+            return ui::color::Amber;
         case nav::ModeKind::Danger:
-            return ImVec4(1.0f, 0.3f, 0.3f, 1.0f);
+            return ui::color::Red;
         default:
-            return ImVec4(1.0f, 1.0f, 1.0f, 1.0f);
+            return ui::color::Text;
     }
 }
 
@@ -958,7 +1040,7 @@ static void DrawQrCode(const std::string& text, float moduleSize) {
     const float total{(size + 2 * QuietZone) * moduleSize};
     const ImVec2 origin{ImGui::GetCursorScreenPos()};
     ImDrawList* draw{ImGui::GetWindowDrawList()};
-    draw->AddRectFilled(origin, ImVec2(origin.x + total, origin.y + total), IM_COL32(255, 255, 255, 255));
+    draw->AddRectFilled(origin, ImVec2(origin.x + total, origin.y + total), IM_COL32(255, 255, 255, 255), 8 * ui::Scale());
     for (int y{}; y < size; y++)
         for (int x{}; x < size; x++)
             if (cachedCode->getModule(x, y)) {
@@ -987,70 +1069,103 @@ static void DrawDirectionArrow(float size, double angleDegrees, ImU32 color) {
 }
 
 /**
- * @brief Draws the plane's GPS section of the control panel: live position, flight mode, distance from home, and the
- * last known location with a map link and QR code for finding it after a crash.
+ * @brief A label and value pair, for the small stat grids in cards.
+ */
+static void Stat(const char* icon, const char* label, const std::string& value, ImVec4 valueColor = ui::color::Text) {
+    ImGui::TextColored(ui::color::TextDim, "%s", icon);
+    ImGui::SameLine();
+    ImGui::TextColored(ui::color::TextDim, "%s", label);
+    ImGui::SameLine(150 * ui::Scale());
+    ImGui::PushFont(ui::fonts.bold);
+    ImGui::TextColored(valueColor, "%s", value.c_str());
+    ImGui::PopFont();
+}
+
+/**
+ * @brief Draws the Plane GPS card: live position, flight mode, distance from home, and the last known location with a
+ * map link and QR code for finding it after a crash. Hidden until there's something to show.
  */
 static void DrawPlaneGps(nav::PlaneTracker& tracker, const std::optional<std::string>& flightMode, bool connected, bool& showQrCode) {
+    using namespace ui::color;
     const auto& lastKnown{tracker.GetLastKnown()};
     if (!connected && !lastKnown && !tracker.GpsSeen())
         return;
-    const ImVec4 Red{1.0f, 0.3f, 0.3f, 1.0f}, Yellow{1.0f, 0.85f, 0.3f, 1.0f};
     const bool live{tracker.HasLiveFix()};
-
-    ImGui::Text("Plane GPS:");
-    ImGui::Indent();
+    ui::BeginCard("gps", ICON_SATELLITE_DISH, "Plane GPS");
 
     if (flightMode) {
         nav::FlightModeName mode{nav::DescribeFlightMode(*flightMode)};
-        ImGui::Text("Flight mode:");
-        ImGui::SameLine();
-        ImGui::TextColored(FlightModeColor(mode.kind), "%s", mode.name.c_str());
+        ImGui::TextColored(TextDim, "Flight mode");
+        ImGui::SameLine(150 * ui::Scale());
+        ui::Pill(mode.name.c_str(), FlightModeColor(mode.kind), mode.kind == nav::ModeKind::Danger);
     }
 
     if (live) {
         const nav::GpsFix& fix{*tracker.LastFix()};
-        ImGui::Text("Position: %.7f, %.7f  (%d satellites)", fix.position.latitude, fix.position.longitude, fix.satellites);
         double heightFeet{*tracker.HeightAboveHome() * nav::MetersToFeet};
-        std::string motion{fmt::format("height {:.0f} ft, speed {:.0f} mph", heightFeet, fix.groundSpeedKmh * nav::KmhToMph)};
         if (auto distance{tracker.DistanceFromHome()})
-            ImGui::Text("%s %s of home, %s", nav::FormatDistance(*distance).c_str(), nav::CompassPoint(*tracker.BearingFromHome()), motion.c_str());
+            Stat(ICON_HOUSE, "From home", fmt::format("{}  {}", nav::FormatDistance(*distance), nav::CompassPoint(*tracker.BearingFromHome())));
         else
-            ImGui::TextWrapped("Home isn't set yet: it's set when you arm on the ground with a GPS fix. Altitude %s", motion.substr(7).c_str());
-        if (heightFeet > nav::FaaHeightLimitFeet)
-            ImGui::TextColored(Red, "Over the FAA's 400 ft limit!");
-        if (ImGui::Button("Set home to the plane's position"))
+            Stat(ICON_HOUSE, "From home", "home not set yet", Amber);
+        Stat(ICON_RULER_VERTICAL, tracker.Home() ? "Height" : "Altitude", fmt::format("{:.0f} ft{}", heightFeet, heightFeet > nav::FaaHeightLimitFeet ? "  - over the 400 ft limit!" : ""), heightFeet > nav::FaaHeightLimitFeet ? Red : Text);
+        Stat(ICON_GAUGE, "Speed", fmt::format("{:.0f} mph", fix.groundSpeedKmh * nav::KmhToMph));
+        Stat(ICON_SATELLITE, "Satellites", fmt::format("{}", fix.satellites), fix.satellites >= 6 ? Green : Amber);
+        Stat(ICON_LOCATION_DOT, "Position", fmt::format("{:.6f}, {:.6f}", fix.position.latitude, fix.position.longitude));
+        if (!tracker.Home())
+            ui::Hint("Home is set when you arm on the ground with a GPS fix.");
+        if (ImGui::Button(ICON_HOUSE "  Set home here"))
             tracker.SetHomeHere();
     } else if (tracker.SignalLost()) {
-        ImGui::TextColored(Red, "GPS signal lost %s.", nav::FormatAgo(tracker.LastFixAge()).c_str());
+        ui::IconText(ICON_WARNING, Red, "GPS signal lost %s", nav::FormatAgo(tracker.LastFixAge()).c_str());
     } else if (tracker.GpsSeen()) {
-        ImGui::TextColored(Yellow, "Waiting for a GPS fix (%d satellites). Keep the plane outside with a clear view of the sky.", tracker.LatestReport()->satellites);
+        ui::IconText(ICON_SATELLITE, Amber, "Waiting for a GPS fix (%d satellites)", tracker.LatestReport()->satellites);
+        ui::Hint("Keep the plane outside with a clear view of the sky.");
     } else if (connected) {
-        ImGui::TextWrapped("No GPS data from the plane. Showing its location needs a flight controller with a GPS on the plane (see the README).");
+        ui::Hint("No GPS data from the plane. Showing its location needs a flight controller with a GPS on the plane (see the README).");
     }
 
     if (lastKnown) {
+        std::string mapLink{nav::MapLink(lastKnown->position)};
+        const float qrSize{(33 + 8) * 5.0f * ui::Scale()}; // A map link makes a 33-module code.
+        const bool qrBeside{showQrCode && ImGui::GetContentRegionAvail().x > qrSize + 240 * ui::Scale()};
+        ImGui::BeginGroup();
+        if (qrBeside) // Text wraps before the QR code instead of at the card's edge.
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x - qrSize - 20 * ui::Scale());
         if (!live) {
             std::string when{lastKnown->fromEarlierSession || !tracker.LastFix() ? "saved " + FormatWallTime(lastKnown->time) : nav::FormatAgo(tracker.LastFixAge())};
-            ImGui::TextColored(Yellow, "Last known location: %.7f, %.7f  (%s)", lastKnown->position.latitude, lastKnown->position.longitude, when.c_str());
+            ImGui::Dummy(ImVec2(0, 2 * ui::Scale()));
+            ImGui::PushFont(ui::fonts.bold);
+            ui::IconText(ICON_LOCATION_DOT, Amber, "Last known location");
+            ImGui::PopFont();
+            ImGui::Text("%.7f, %.7f", lastKnown->position.latitude, lastKnown->position.longitude);
             if (tracker.Home() && !lastKnown->fromEarlierSession)
-                ImGui::Text("That's %s %s of home.", nav::FormatDistance(nav::DistanceMeters(*tracker.Home(), lastKnown->position)).c_str(), nav::CompassPoint(nav::BearingDegrees(*tracker.Home(), lastKnown->position)));
+                ui::Hint("%s %s of home, %s", nav::FormatDistance(nav::DistanceMeters(*tracker.Home(), lastKnown->position)).c_str(), nav::CompassPoint(nav::BearingDegrees(*tracker.Home(), lastKnown->position)), when.c_str());
+            else
+                ui::Hint("%s", when.c_str());
         }
-        std::string mapLink{nav::MapLink(lastKnown->position)};
-        if (ImGui::Button("Open map"))
+        if (qrBeside) {
+            ui::Hint("Scan the code with your phone's camera to open the map there.");
+            ImGui::PopTextWrapPos();
+        }
+        ImGui::EndGroup();
+        if (qrBeside) {
+            ImGui::SameLine(0, 20 * ui::Scale());
+            DrawQrCode(mapLink, 5.0f * ui::Scale());
+        }
+        if (ui::PrimaryButton(ICON_MAP "  Open map"))
             SDL_OpenURL(mapLink.c_str());
         ImGui::SameLine();
-        if (ImGui::Button("Copy coordinates"))
+        if (ImGui::Button(ICON_COPY "  Copy"))
             SDL_SetClipboardText(fmt::format("{:.7f}, {:.7f}", lastKnown->position.latitude, lastKnown->position.longitude).c_str());
         ImGui::SameLine();
-        ImGui::Checkbox("QR code for your phone", &showQrCode);
-        if (showQrCode) {
-            ImGui::TextWrapped("Scan with your phone's camera to open the map at the plane's %s location.", live ? "current" : "last known");
-            DrawQrCode(mapLink, 5.0f);
+        if (ImGui::Button(showQrCode ? ICON_QRCODE "  Hide QR code" : ICON_QRCODE "  QR code for your phone"))
+            showQrCode = !showQrCode;
+        if (showQrCode && !qrBeside) {
+            ui::Hint("Scan with your phone's camera to open the map at the plane's %s location.", live ? "current" : "last known");
+            DrawQrCode(mapLink, 5.0f * ui::Scale());
         }
     }
-
-    ImGui::Unindent();
-    ImGui::Separator();
+    ui::EndCard();
 }
 
 /**
@@ -1058,14 +1173,14 @@ static void DrawPlaneGps(nav::PlaneTracker& tracker, const std::optional<std::st
  * speed and satellites, or where the plane was last seen if the GPS signal is lost.
  */
 static void DrawFpvNavigation(const nav::PlaneTracker& tracker, const std::optional<std::string>& flightMode, const ImGuiViewport* viewport, ImGuiWindowFlags flags) {
+    using namespace ui::color;
     if (!tracker.GpsSeen() && !flightMode)
         return;
-    const ImVec4 Red{1.0f, 0.3f, 0.3f, 1.0f}, Green{0.3f, 1.0f, 0.3f, 1.0f}, Yellow{1.0f, 0.85f, 0.3f, 1.0f};
-
-    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 12, viewport->WorkPos.y + 12), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
-    ImGui::SetNextWindowBgAlpha(0.45f);
+    const float margin{16 * ui::Scale()};
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - margin, viewport->WorkPos.y + margin), ImGuiCond_Always, ImVec2(1.0f, 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.62f);
     if (ImGui::Begin("FPV Navigation", nullptr, flags | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs)) {
-        ImGui::SetWindowFontScale(1.6f);
+        ImGui::PushFont(ui::fonts.hud);
         if (flightMode) {
             nav::FlightModeName mode{nav::DescribeFlightMode(*flightMode)};
             ImGui::TextColored(FlightModeColor(mode.kind), "%s", mode.name.c_str());
@@ -1074,93 +1189,116 @@ static void DrawFpvNavigation(const nav::PlaneTracker& tracker, const std::optio
         if (tracker.HasLiveFix()) {
             const nav::GpsFix& fix{*tracker.LastFix()};
             if (auto distance{tracker.DistanceFromHome()}) {
-                ImGui::Text("Home %s", nav::FormatDistance(*distance).c_str());
+                ui::IconText(ICON_HOUSE, TextDim, "%s", nav::FormatDistance(*distance).c_str());
                 ImGui::SameLine();
                 if (auto direction{tracker.HomeDirectionFromNose()})
-                    DrawDirectionArrow(ImGui::GetTextLineHeight(), *direction, IM_COL32(77, 255, 77, 255));
+                    DrawDirectionArrow(ImGui::GetTextLineHeight(), *direction, U32(Green));
                 else
-                    ImGui::Text("%s", nav::CompassPoint(nav::BearingDegrees(fix.position, *tracker.Home())));
+                    ImGui::TextColored(TextDim, "%s", nav::CompassPoint(nav::BearingDegrees(fix.position, *tracker.Home())));
             } else {
-                ImGui::TextColored(Yellow, "Home not set");
+                ui::IconText(ICON_HOUSE, Amber, "Home not set");
             }
             double heightFeet{*tracker.HeightAboveHome() * nav::MetersToFeet};
             if (heightFeet > nav::FaaHeightLimitFeet)
-                ImGui::TextColored(Red, "Height %.0f ft - OVER 400", heightFeet);
+                ui::IconText(ICON_RULER_VERTICAL, Red, "%.0f ft  OVER 400", heightFeet);
             else
-                ImGui::Text("Height %.0f ft", heightFeet);
-            ImGui::Text("Speed %.0f mph", fix.groundSpeedKmh * nav::KmhToMph);
-            ImGui::TextColored(fix.satellites >= 6 ? Green : Yellow, "Sats %d", fix.satellites);
+                ui::IconText(ICON_RULER_VERTICAL, TextDim, "%.0f ft", heightFeet);
+            ui::IconText(ICON_GAUGE, TextDim, "%.0f mph", fix.groundSpeedKmh * nav::KmhToMph);
+            ImGui::TextColored(TextDim, ICON_SATELLITE);
+            ImGui::SameLine();
+            ImGui::TextColored(fix.satellites >= 6 ? Green : Amber, "%d sats", fix.satellites);
         } else if (tracker.SignalLost()) {
-            ImGui::TextColored(Red, "GPS SIGNAL LOST");
+            ui::IconText(ICON_WARNING, Red, "GPS SIGNAL LOST");
+            ImGui::PopFont();
             if (tracker.LastFix()) {
                 if (tracker.Home())
                     ImGui::Text("Last seen %s %s of home", nav::FormatDistance(*tracker.DistanceFromHome()).c_str(), nav::CompassPoint(*tracker.BearingFromHome()));
-                ImGui::Text("%s - location in the panel (Y)", nav::FormatAgo(tracker.LastFixAge()).c_str());
+                ImGui::TextColored(TextDim, "%s - location in the panel (Y)", nav::FormatAgo(tracker.LastFixAge()).c_str());
             }
+            ImGui::PushFont(ui::fonts.hud);
         } else if (tracker.GpsSeen()) {
-            ImGui::TextColored(Yellow, "GPS: no fix yet (%d sats)", tracker.LatestReport()->satellites);
+            ui::IconText(ICON_SATELLITE, Amber, "No fix yet (%d sats)", tracker.LatestReport()->satellites);
         }
+        ImGui::PopFont();
     }
     ImGui::End();
 }
 
 /**
- * @brief Draws the update line at the top of the control panel: the version, and an Install button when a newer one is
- * published. Installing is never offered while connected to the TX module, so an update can't interrupt a flight.
+ * @return A short version line for the top bar, such as "v9 · up to date".
+ */
+static std::string UpdateSummary(update::Updater& updater) {
+    using State = update::Updater::State;
+    const update::Updater::Status status{updater.GetStatus()};
+    const int version{updater.CurrentVersionNumber()};
+    switch (status.state) {
+        case State::Checking:
+            return fmt::format("v{}  ·  checking for updates", version);
+        case State::UpToDate:
+            return fmt::format(ICON_CIRCLE_CHECK "  v{}  ·  up to date", version);
+        case State::Available:
+            return fmt::format(ICON_DOWNLOAD "  v{} available", status.available->version);
+        case State::Downloading:
+            return fmt::format(ICON_DOWNLOAD "  downloading v{}", status.available ? status.available->version : 0);
+        case State::Installed:
+            return fmt::format(ICON_CIRCLE_CHECK "  v{} installed", status.available ? status.available->version : 0);
+        case State::Failed:
+            return fmt::format("v{}  ·  " ICON_WARNING "  update check failed", version);
+        default:
+            return fmt::format("v{}", version);
+    }
+}
+
+/**
+ * @brief Draws the update card when there's something to do: a new version to install, a download in progress, a
+ * restart to finish, or an error. Installing is never offered while connected to the TX module, so an update can't
+ * interrupt a flight.
  * @param installRequested Set when the Install button is pressed.
  * @param restartRequested Set when the Restart button is pressed after an update was installed.
  */
-static void DrawUpdateStatus(update::Updater& updater, bool connected, bool& installRequested, bool& restartRequested) {
+static void DrawUpdateCard(update::Updater& updater, bool connected, bool& installRequested, bool& restartRequested) {
     using State = update::Updater::State;
+    using namespace ui::color;
     const update::Updater::Status status{updater.GetStatus()};
-    const ImVec4 Blue{0.4f, 0.85f, 1.0f, 1.0f}, Dim{0.6f, 0.6f, 0.6f, 1.0f}, Green{0.3f, 1.0f, 0.3f, 1.0f}, Yellow{1.0f, 0.85f, 0.3f, 1.0f};
-    const int version{updater.CurrentVersionNumber()};
+    if (status.state != State::Available && status.state != State::Downloading && status.state != State::Installed && status.state != State::Failed)
+        return;
 
+    ui::BeginCard("update", ICON_DOWNLOAD, "Update");
+    const int version{updater.CurrentVersionNumber()};
     switch (status.state) {
-        case State::Disabled:
-        case State::Idle:
-            ImGui::TextColored(Dim, "DeckTX version %d", version);
-            break;
-        case State::Checking:
-            ImGui::TextColored(Dim, "DeckTX version %d - checking for updates...", version);
-            break;
-        case State::UpToDate:
-            ImGui::TextColored(Dim, "DeckTX version %d - up to date", version);
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Check again"))
-                updater.Check();
-            break;
         case State::Available:
-            ImGui::TextColored(Blue, "Update available: version %d (you have %d)", status.available->version, version);
+            ImGui::PushFont(ui::fonts.bold);
+            ImGui::TextColored(Accent, "Version %d is available", status.available->version);
+            ImGui::PopFont();
             ImGui::SameLine();
+            ui::Hint("you have %d", version);
+            if (!status.available->notes.empty())
+                ui::Hint("%s", status.available->notes.c_str());
             if (connected)
-                ImGui::TextColored(Dim, "- disconnect from the TX module to install it");
-            else if (ImGui::Button("Install update"))
+                ui::IconText(ICON_LOCK, TextDim, "Disconnect from the TX module to install it.");
+            else if (ui::PrimaryButton(ICON_DOWNLOAD "  Install update"))
                 installRequested = true;
-            if (!status.available->notes.empty() && ImGui::TreeNode("What's new")) {
-                ImGui::TextWrapped("%s", status.available->notes.c_str());
-                ImGui::TreePop();
-            }
             break;
         case State::Downloading:
-            ImGui::TextColored(Blue, "Downloading version %d...", status.available ? status.available->version : 0);
+            ImGui::TextColored(Accent, "Downloading version %d...", status.available ? status.available->version : 0);
             break;
         case State::Installed:
-            ImGui::TextColored(Green, "Version %d is installed.", status.available ? status.available->version : 0);
-            ImGui::SameLine();
+            ui::IconText(ICON_CIRCLE_CHECK, Green, "Version %d is installed.", status.available ? status.available->version : 0);
             if (connected)
-                ImGui::TextColored(Dim, "Disconnect, then restart DeckTX to use it.");
-            else if (ImGui::Button("Restart DeckTX now"))
+                ui::Hint("Disconnect, then restart DeckTX to use it.");
+            else if (ui::PrimaryButton(ICON_ARROWS_ROTATE "  Restart DeckTX now"))
                 restartRequested = true;
             break;
         case State::Failed:
-            ImGui::TextColored(Yellow, "%s", status.message.c_str());
-            ImGui::SameLine();
-            if (ImGui::SmallButton("Try again"))
+            ui::IconText(ICON_WARNING, Amber, "%s", "Update problem");
+            ui::Hint("%s", status.message.c_str());
+            if (ImGui::Button(ICON_ARROWS_ROTATE "  Try again"))
                 updater.Check();
             break;
+        default:
+            break;
     }
-    ImGui::Separator();
+    ui::EndCard();
 }
 
 #ifdef _WIN32
@@ -1209,7 +1347,10 @@ static int RunDeckTX(int argv, char** args) {
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
     io.IniFilename = nullptr;
 
-    ImGui::StyleColorsDark();
+    // Fonts and spacing follow the display's scale setting, so the app stays readable on high-DPI PC screens.
+    float displayScale{SDL_GetWindowDisplayScale(window)};
+    ui::Setup(displayScale > 0.0f ? displayScale : 1.0f);
+    const float uiScale{ui::Scale()};
 
     ImGui_ImplSDL3_InitForSDLRenderer(window, renderer);
     ImGui_ImplSDLRenderer3_Init(renderer);
@@ -1239,7 +1380,6 @@ static int RunDeckTX(int argv, char** args) {
     std::optional<std::string> flightMode; //!< The flight controller's current mode, if it's sending it.
 
     constexpr ImGuiWindowFlags OverlayFlags{ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing};
-    const ImVec4 Red{1.0f, 0.3f, 0.3f, 1.0f}, Green{0.3f, 1.0f, 0.3f, 1.0f}, Yellow{1.0f, 0.85f, 0.3f, 1.0f};
 
     bool running{true};
     while (running) {
@@ -1314,28 +1454,38 @@ static int RunDeckTX(int argv, char** args) {
         const ImGuiViewport* viewport{ImGui::GetMainViewport()};
 
         if (fpvView) {
-            /* FPV view: video fills the screen with a small status overlay in the corner. */
-            ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + 12, viewport->WorkPos.y + 12));
-            ImGui::SetNextWindowBgAlpha(0.45f);
+            /* FPV view: the video fills the screen, with see-through status panels in the corners. */
+            const float margin{16 * uiScale};
+            ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + margin, viewport->WorkPos.y + margin));
+            ImGui::SetNextWindowBgAlpha(0.62f);
             if (ImGui::Begin("FPV Status", nullptr, OverlayFlags | ImGuiWindowFlags_NoNav)) {
-                ImGui::SetWindowFontScale(1.6f);
+                ImGui::PushFont(ui::fonts.hud);
                 if (!controls.HasGamepad())
-                    ImGui::TextColored(Red, "NO CONTROLLER");
+                    ui::IconText(ICON_GAMEPAD, ui::color::Red, "NO CONTROLLER");
                 else if (controls.Armed())
-                    ImGui::TextColored(Red, "ARMED  Throttle %d%%", static_cast<int>(controls.Throttle() * 100.0f + 0.5f));
+                    ui::IconText(ICON_LOCK_OPEN, ui::color::Red, "ARMED  %d%%", static_cast<int>(controls.Throttle() * 100.0f + 0.5f));
                 else
-                    ImGui::TextColored(Green, "SAFE  (L1 to arm)");
+                    ui::IconText(ICON_LOCK, ui::color::Green, "SAFE");
 
                 if (hud) {
+                    ImGui::TextColored(ui::color::TextDim, ICON_SIGNAL);
+                    ImGui::SameLine();
                     if (hud->linkQuality)
-                        ImGui::TextColored(*hud->linkQuality >= 70 ? Green : Red, "Link %d%%", static_cast<int>(*hud->linkQuality));
+                        ImGui::TextColored(*hud->linkQuality >= 70 ? ui::color::Green : ui::color::Red, "%d%%", static_cast<int>(*hud->linkQuality));
                     else
-                        ImGui::TextColored(Yellow, "Link: no data");
-                    if (hud->batteryVoltage)
-                        ImGui::Text("Battery %.1f V", *hud->batteryVoltage);
+                        ImGui::TextColored(ui::color::Amber, "no data");
+                    if (hud->batteryVoltage) {
+                        ImGui::SameLine(0, 22 * uiScale);
+                        ui::IconText(ICON_BATTERY_HALF, ui::color::TextDim, "%.1f V", *hud->batteryVoltage);
+                    }
+                    ImGui::PopFont();
                 } else {
-                    ImGui::TextColored(Red, "NOT CONNECTED - plane gets no controls");
+                    ui::IconText(ICON_WARNING, ui::color::Red, "NOT CONNECTED");
+                    ImGui::PopFont();
+                    ImGui::TextColored(ui::color::TextDim, "The plane gets no controls");
                 }
+                if (!controls.Armed() && controls.HasGamepad())
+                    ImGui::TextColored(ui::color::TextDim, "Press " ArmButton " to arm");
             }
             ImGui::End();
 
@@ -1345,137 +1495,246 @@ static int RunDeckTX(int argv, char** args) {
                 controls.DrawFpvOverlay(viewport);
 
             if (!video.HasRecentVideo()) {
-                std::string message{!video.status.empty() ? video.status : (video.IsOpen() ? "NO VIDEO SIGNAL" : "No video receiver found")};
-                if (video.IsOpen() && video.status.empty())
-                    message += " - check the camera is powered and on the same channel";
+                std::string message{!video.status.empty() ? video.status : (video.IsOpen() ? "No video signal" : "No video receiver found")};
                 ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
-                ImGui::SetNextWindowBgAlpha(0.6f);
+                ImGui::SetNextWindowBgAlpha(0.7f);
                 if (ImGui::Begin("FPV Video Status", nullptr, OverlayFlags | ImGuiWindowFlags_NoNav)) {
-                    ImGui::SetWindowFontScale(1.8f);
-                    ImGui::TextColored(Yellow, "%s", message.c_str());
+                    ImGui::PushFont(ui::fonts.hud);
+                    ui::IconText(ICON_VIDEO, ui::color::Amber, "%s", message.c_str());
+                    ImGui::PopFont();
+                    if (video.IsOpen() && video.status.empty())
+                        ImGui::TextColored(ui::color::TextDim, "Check the camera is powered and on the same channel.");
                 }
                 ImGui::End();
             }
 
-            ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - 12, viewport->WorkPos.y + viewport->WorkSize.y - 12), ImGuiCond_Always, ImVec2(1.0f, 1.0f));
-            ImGui::SetNextWindowBgAlpha(0.45f);
+            ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - margin, viewport->WorkPos.y + viewport->WorkSize.y - margin), ImGuiCond_Always, ImVec2(1.0f, 1.0f));
+            ImGui::SetNextWindowBgAlpha(0.62f);
             if (ImGui::Begin("FPV Exit", nullptr, OverlayFlags)) {
-                ImGui::SetWindowFontScale(1.4f);
-                if (ImGui::Button(showControlsOverlay ? "Hide controls (X)" : "Show controls (X)"))
+                if (ImGui::Button(showControlsOverlay ? ICON_EYE_SLASH "  Hide controls (X)" : ICON_EYE "  Show controls (X)"))
                     showControlsOverlay = !showControlsOverlay;
                 ImGui::SameLine();
-                if (ImGui::Button("Exit FPV view (Y)"))
+                if (ui::PrimaryButton(ICON_XMARK "  Exit FPV (Y)"))
                     fpvView = false;
             }
             ImGui::End();
         } else {
+            using namespace ui::color;
             ImGui::SetNextWindowPos(viewport->WorkPos);
             ImGui::SetNextWindowSize(viewport->WorkSize);
-
-            ImGui::Begin("DeckTX", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20 * uiScale, 14 * uiScale));
+            ImGui::Begin("DeckTX", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse);
+            ImGui::PopStyleVar();
             SCOPE_EXIT(ImGui::End());
 
-            DrawUpdateStatus(updater, manager.has_value(), installRequested, restartForUpdate);
-            DrawPlaneGps(tracker, flightMode, manager.has_value(), showQrCode);
-
-            if (manager) {
-                controls.DrawUi("RC Channels:");
-                manager->Draw();
-                if (ImGui::Button("Disconnect") || manager->requestStop) {
-                    manager.reset();
-                    controls.ResetToggles();
-                    tracker.ForgetSignal();
+            /* Top bar: the app, and its state at a glance. */
+            {
+                ImGui::PushFont(ui::fonts.title);
+                ImGui::TextColored(Accent, ICON_PLANE);
+                ImGui::SameLine();
+                ImGui::TextUnformatted("DeckTX");
+                ImGui::PopFont();
+                ImGui::SameLine(0, 22 * uiScale);
+                if (!controls.HasGamepad())
+                    ui::Pill(ICON_GAMEPAD "  NO CONTROLLER", Amber);
+                else if (controls.Armed())
+                    ui::Pill(fmt::format(ICON_LOCK_OPEN "  ARMED  {}%", static_cast<int>(controls.Throttle() * 100.0f + 0.5f)).c_str(), Red, true);
+                else
+                    ui::Pill(ICON_LOCK "  SAFE", Green);
+                ImGui::SameLine(0, 8 * uiScale);
+                if (manager)
+                    ui::Pill(ICON_LINK "  CONNECTED", Green);
+                else
+                    ui::Pill(ICON_EYE "  PREVIEW", Accent);
+                if (hud && hud->linkQuality) {
+                    ImGui::SameLine(0, 8 * uiScale);
+                    ui::Pill(fmt::format(ICON_SIGNAL "  {}%", static_cast<int>(*hud->linkQuality)).c_str(), *hud->linkQuality >= 70 ? Green : Red);
                 }
-            } else {
-                std::vector<SerialPortInfo> ports{ListSerialPorts()};
-                if (selectedPort && std::none_of(ports.begin(), ports.end(), [&](const SerialPortInfo& it) { return it.devicePath == selectedPort->devicePath; }))
-                    selectedPort.reset(); // The previously selected device was unplugged.
-                if (!selectedPort && !ports.empty())
-                    selectedPort = ports.front();
-
-                if (ports.empty()) {
-                    ImGui::TextColored(ImVec4(1.0f, 0.8f, 0.3f, 1.0f), "No TX module detected.");
-                    ImGui::TextWrapped("%s", PlugTxModuleHint);
-                    ImGui::Separator();
+                if (hud && hud->batteryVoltage) {
+                    ImGui::SameLine(0, 8 * uiScale);
+                    ui::Pill(fmt::format(ICON_BATTERY_HALF "  {:.1f} V", *hud->batteryVoltage).c_str(), Text);
                 }
-
-                if (ImGui::BeginCombo("Serial Port", selectedPort ? selectedPort->friendlyName.c_str() : "")) {
-                    for (const SerialPortInfo& it : ports) {
-                        bool selected{selectedPort->devicePath == it.devicePath};
-                        if (ImGui::Selectable(it.friendlyName.c_str(), selected))
-                            selectedPort = it;
-                        if (selected)
-                            ImGui::SetItemDefaultFocus();
-                    }
-                    ImGui::EndCombo();
+                if (flightMode) {
+                    nav::FlightModeName mode{nav::DescribeFlightMode(*flightMode)};
+                    ImGui::SameLine(0, 8 * uiScale);
+                    ui::Pill(mode.name.c_str(), FlightModeColor(mode.kind), mode.kind == nav::ModeKind::Danger);
                 }
 
-                ImGui::InputScalar("Baud Rate", ImGuiDataType_U32, &baudRate);
-
-                if (ImGui::Button("Connect")) {
-                    if (selectedPort) {
-                        ImGui::Text("Connecting to port: %s", selectedPort->friendlyName.c_str());
-                        fmt::print("Connecting to port: {}\n", selectedPort->friendlyName);
-
-                        try {
-                            controls.ResetToggles(); // Always start a live link with the throttle disarmed.
-                            manager.emplace(selectedPort->devicePath, baudRate);
-                        } catch (std::exception& e) {
-                            error = e.what();
-                            manager.reset();
-                        }
-                    }
+                // Right side: version, FPV and Exit.
+                const std::string versionText{UpdateSummary(updater)};
+                const ImGuiStyle& style{ImGui::GetStyle()};
+                ImGui::PushFont(ui::fonts.bold);
+                const float fpvWidth{ImGui::CalcTextSize(ICON_VIDEO "  FPV view (Y)").x + style.FramePadding.x * 2};
+                const float exitWidth{fullscreen ? ImGui::CalcTextSize(ICON_POWER_OFF "  Exit").x + style.FramePadding.x * 2 + style.ItemSpacing.x : 0.0f};
+                ImGui::PopFont();
+                const float versionWidth{ImGui::CalcTextSize(versionText.c_str()).x + 16 * uiScale};
+                const float rightStart{ImGui::GetWindowContentRegionMax().x - fpvWidth - exitWidth - versionWidth};
+                if (rightStart > ImGui::GetCursorPosX() + 40 * uiScale) {
+                    ImGui::SameLine(rightStart);
+                    ImGui::AlignTextToFramePadding();
+                    const auto updateState{updater.GetStatus().state};
+                    const bool updateWaiting{updateState == update::Updater::State::Available || updateState == update::Updater::State::Installed};
+                    ImGui::TextColored(updateWaiting ? Accent : TextDim, "%s", versionText.c_str());
+                    ImGui::SameLine();
+                } else {
+                    ImGui::SameLine();
                 }
-
-                if (!error.empty())
-                    ImGui::Text("Error: %s", error.c_str());
-
-                ImGui::Separator();
-                ImGui::TextColored(ImVec4(0.5f, 0.8f, 1.0f, 1.0f), "PREVIEW MODE - not connected, nothing is being sent. Use this to check your controls.");
-                controls.DrawUi("Controls preview:");
+                if (ui::PrimaryButton(ICON_VIDEO "  FPV view (Y)"))
+                    fpvView = true;
+                if (fullscreen) {
+                    ImGui::SameLine();
+                    if (ImGui::Button(ICON_POWER_OFF "  Exit"))
+                        running = false;
+                }
+                ImGui::Dummy(ImVec2(0, 4 * uiScale));
             }
 
-            /* FPV video settings */
-            ImGui::Text("FPV Video:");
-            ImGui::Indent();
-            if (!video.available) {
-                ImGui::TextWrapped("%s", video.status.c_str());
-            } else {
-                auto devices{video.ListDevices()};
-                if (devices.empty()) {
-                    ImGui::TextWrapped("%s", PlugVideoLong);
+            /* Cards. */
+            auto drawTransmitterCard{[&]() {
+                ui::BeginCard("transmitter", ICON_TOWER_BROADCAST, "Transmitter");
+                if (manager) {
+                    ElrsManager::HudData details{manager->GetHudData()};
+                    if (details.moduleName) {
+                        ImGui::PushFont(ui::fonts.bold);
+                        ImGui::TextUnformatted(details.moduleName->c_str());
+                        ImGui::PopFont();
+                    }
+                    Stat(ICON_SIGNAL, "Link quality", details.linkQuality ? fmt::format("{}%", static_cast<int>(*details.linkQuality)) : std::string{"no data"}, details.linkQuality ? (*details.linkQuality >= 70 ? Green : Red) : Amber);
+                    if (details.rfMode)
+                        Stat(ICON_WIFI, "Packet rate", *details.rfMode);
+                    if (details.txPowerMw)
+                        Stat(ICON_BOLT, "TX power", fmt::format("{} mW", *details.txPowerMw));
+                    if (details.batteryVoltage)
+                        Stat(ICON_BATTERY_HALF, "Plane battery", fmt::format("{:.1f} V", *details.batteryVoltage));
+                    bool disconnectPressed{ui::DangerButton(ICON_POWER_OFF "  Disconnect", ImVec2(-FLT_MIN, 0))};
+                    if (disconnectPressed || manager->requestStop) {
+                        manager.reset();
+                        controls.ResetToggles();
+                        tracker.ForgetSignal();
+                    }
+                    if (manager && ImGui::TreeNodeEx(ICON_SLIDERS "  Module settings and link details", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen))
+                        manager->Draw();
                 } else {
-                    std::string current{"(opens automatically)"};
-                    for (const auto& [id, name] : devices)
-                        if (id == video.OpenId())
-                            current = name;
-                    if (ImGui::BeginCombo("Video Receiver", current.c_str())) {
-                        for (const auto& [id, name] : devices)
-                            if (ImGui::Selectable(name.c_str(), id == video.OpenId()) && id != video.OpenId())
-                                video.Open(id);
+                    std::vector<SerialPortInfo> ports{ListSerialPorts()};
+                    if (selectedPort && std::none_of(ports.begin(), ports.end(), [&](const SerialPortInfo& it) { return it.devicePath == selectedPort->devicePath; }))
+                        selectedPort.reset(); // The previously selected device was unplugged.
+                    if (!selectedPort && !ports.empty())
+                        selectedPort = ports.front();
+
+                    if (ports.empty()) {
+                        ui::IconText(ICON_PLUG, Amber, "No TX module detected");
+                        ui::Hint("%s", PlugTxModuleHint);
+                    }
+
+                    ImGui::TextColored(TextDim, "Port");
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    if (ImGui::BeginCombo("##port", selectedPort ? selectedPort->friendlyName.c_str() : "No ports found")) {
+                        for (const SerialPortInfo& it : ports) {
+                            bool selected{selectedPort && selectedPort->devicePath == it.devicePath};
+                            if (ImGui::Selectable(it.friendlyName.c_str(), selected))
+                                selectedPort = it;
+                            if (selected)
+                                ImGui::SetItemDefaultFocus();
+                        }
                         ImGui::EndCombo();
                     }
-                }
-                if (ImGui::Button("Start FPV view (Y)"))
-                    fpvView = true;
-                ImGui::SameLine();
-                ImGui::Checkbox("Show controls on the video (X)", &showControlsOverlay);
-                if (!video.status.empty() && !devices.empty())
-                    ImGui::TextWrapped("%s", video.status.c_str());
-                else if (video.IsOpen() && !video.mode.empty())
-                    ImGui::Text("Video mode: %s", video.mode.c_str());
-            }
-            ImGui::Unindent();
+                    ImGui::TextColored(TextDim, "Baud rate");
+                    ImGui::SetNextItemWidth(-FLT_MIN);
+                    ImGui::InputScalar("##baud", ImGuiDataType_U32, &baudRate);
 
-            if (fullscreen) {
-                ImGui::Separator();
-                if (ImGui::Button("Exit"))
-                    running = false;
+                    bool connectPressed{ui::PrimaryButton(ICON_PLUG "  Connect", ImVec2(-FLT_MIN, 0))};
+                    if (connectPressed) {
+                        if (selectedPort) {
+                            fmt::print("Connecting to port: {}\n", selectedPort->friendlyName);
+
+                            try {
+                                controls.ResetToggles(); // Always start a live link with the throttle disarmed.
+                                manager.emplace(selectedPort->devicePath, baudRate);
+                                error.clear();
+                            } catch (std::exception& e) {
+                                error = e.what();
+                                manager.reset();
+                            }
+                        }
+                    }
+
+                    if (!error.empty())
+                        ui::IconText(ICON_WARNING, Red, "%s", error.c_str());
+                    ui::Hint(ICON_EYE "  Preview mode: nothing is sent to the plane. Use it to check your controls.");
+                }
+                ui::EndCard();
+            }};
+
+            auto drawVideoCard{[&]() {
+                ui::BeginCard("video", ICON_VIDEO, "FPV video");
+                if (!video.available) {
+                    ui::Hint("%s", video.status.c_str());
+                } else {
+                    auto devices{video.ListDevices()};
+                    if (devices.empty()) {
+                        ui::Hint("%s", PlugVideoLong);
+                    } else {
+                        std::string current{"Opens automatically"};
+                        for (const auto& [id, name] : devices)
+                            if (id == video.OpenId())
+                                current = name;
+                        ImGui::TextColored(TextDim, "Receiver");
+                        ImGui::SetNextItemWidth(-FLT_MIN);
+                        if (ImGui::BeginCombo("##receiver", current.c_str())) {
+                            for (const auto& [id, name] : devices)
+                                if (ImGui::Selectable(name.c_str(), id == video.OpenId()) && id != video.OpenId())
+                                    video.Open(id);
+                            ImGui::EndCombo();
+                        }
+                    }
+                    if (ui::PrimaryButton(ICON_PLAY "  Start FPV view (Y)"))
+                        fpvView = true;
+                    ImGui::SameLine();
+                    ImGui::AlignTextToFramePadding();
+                    ui::Checkbox("Controls on video (X)", &showControlsOverlay);
+                    if (!video.status.empty() && !devices.empty())
+                        ui::Hint("%s", video.status.c_str());
+                    else if (video.IsOpen() && !video.mode.empty())
+                        ui::Hint("Video mode: %s", video.mode.c_str());
+                }
+                ui::EndCard();
+            }};
+
+            /* Two columns on wide screens, one scrolling column on narrow ones. */
+            const ImVec2 available{ImGui::GetContentRegionAvail()};
+            const float gutter{16 * uiScale};
+            const bool twoColumns{available.x >= 900 * uiScale};
+            const float leftWidth{twoColumns ? std::floor((available.x - gutter) * 0.56f) : available.x};
+            ImGui::BeginChild("left column", ImVec2(leftWidth, available.y), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+            DrawUpdateCard(updater, manager.has_value(), installRequested, restartForUpdate);
+            controls.DrawUi();
+            // When the plane may need finding (GPS lost, or a location saved before), its location comes first.
+            const bool gpsFirst{tracker.GetLastKnown() && !tracker.HasLiveFix()};
+            if (!twoColumns) {
+                if (gpsFirst)
+                    DrawPlaneGps(tracker, flightMode, manager.has_value(), showQrCode);
+                drawTransmitterCard();
+                if (!gpsFirst)
+                    DrawPlaneGps(tracker, flightMode, manager.has_value(), showQrCode);
+                drawVideoCard();
+            }
+            ImGui::EndChild();
+            if (twoColumns) {
+                ImGui::SameLine(0, gutter);
+                ImGui::BeginChild("right column", ImVec2(0, available.y), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+                if (gpsFirst)
+                    DrawPlaneGps(tracker, flightMode, manager.has_value(), showQrCode);
+                drawTransmitterCard();
+                if (!gpsFirst)
+                    DrawPlaneGps(tracker, flightMode, manager.has_value(), showQrCode);
+                drawVideoCard();
+                ImGui::EndChild();
             }
         }
 
         ImGui::Render();
-        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255);
+        const ImVec4 clear{fpvView ? ImVec4(0, 0, 0, 1) : ui::color::Background};
+        SDL_SetRenderDrawColor(renderer, static_cast<Uint8>(clear.x * 255), static_cast<Uint8>(clear.y * 255), static_cast<Uint8>(clear.z * 255), 255);
         SDL_RenderClear(renderer);
         if (fpvView)
             video.Render();
