@@ -6,6 +6,8 @@ This is a fork of [DeckTX](https://github.com/PixelyIon/DeckTX) by Mark Collins,
 - **Preview mode:** check the controls with no TX module attached.
 - **FPV video** from a USB video receiver or capture card, with a status and controls overlay.
 - **Plane GPS** (with an INAV or ArduPilot flight controller): flight mode, distance and arrow home, height with a 400 ft warning, and a saved last known location with a map link and QR code.
+- **Live map** of the plane, its path and home, with Satellite and Topo maps (USGS, public domain) saved ahead of time for fields with no internet, plus a Radar mode that needs no map.
+- **Flight instruments** on the FPV video: artificial horizon, heading tape, speed and height tapes, climb rate.
 - **Windows build** alongside the Steam Deck one.
 - **Self-updating:** the app checks the `updates` branch of this repository and installs new versions with one click (verified by size and SHA-256, never while connected to the TX module).
 

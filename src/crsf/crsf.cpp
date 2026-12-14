@@ -89,7 +89,7 @@ std::optional<FrameV> Interface::ReceiveFrame(std::chrono::time_point<std::chron
 
     // Repeated telemetry is a fresh reading (a plane sitting still sends the same GPS report), so only other frames
     // are dropped when they repeat.
-    bool telemetry{header->type == FrameType::Gps || header->type == FrameType::FlightMode || header->type == FrameType::BatterySensor || header->type == FrameType::LinkStatistics};
+    bool telemetry{header->type == FrameType::Gps || header->type == FrameType::FlightMode || header->type == FrameType::Attitude || header->type == FrameType::Vario || header->type == FrameType::BatterySensor || header->type == FrameType::LinkStatistics};
     if (frame == oldFrame && !telemetry)
         return ReceiveFrame(timeout);
     else

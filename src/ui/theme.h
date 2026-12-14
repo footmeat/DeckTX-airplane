@@ -57,6 +57,7 @@
 #define ICON_RULER_VERTICAL "\xef\x95\x88"
 #define ICON_PLANE_UP "\xee\x88\xad"
 #define ICON_HOUSE_SIGNAL "\xee\x80\x92"
+#define ICON_MAGNIFYING_GLASS "\xef\x80\x82"
 
 namespace ui {
 /**

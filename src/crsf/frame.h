@@ -134,6 +134,40 @@ struct FlightModeFrame : public Frame {
     }
 };
 
+/**
+ * @brief The plane's attitude (pitch, roll, yaw) from its flight controller.
+ */
+struct AttitudeFrame : public Frame {
+    static constexpr FrameType Type{FrameType::Attitude};
+
+    AttitudeData attitude;
+
+    inline AttitudeFrame(std::span<u8> data)
+        : Frame(data)
+        , attitude{} {
+        if (data.size() < HeaderSize + sizeof(AttitudeData) + FrameCrcSize)
+            throw Exception("Attitude frame too short: {} bytes", data.size());
+        attitude = *reinterpret_cast<AttitudeData*>(data.data() + HeaderSize);
+    }
+};
+
+/**
+ * @brief The plane's climb rate from its flight controller.
+ */
+struct VarioFrame : public Frame {
+    static constexpr FrameType Type{FrameType::Vario};
+
+    VarioData vario;
+
+    inline VarioFrame(std::span<u8> data)
+        : Frame(data)
+        , vario{} {
+        if (data.size() < HeaderSize + sizeof(VarioData) + FrameCrcSize)
+            throw Exception("Vario frame too short: {} bytes", data.size());
+        vario = *reinterpret_cast<VarioData*>(data.data() + HeaderSize);
+    }
+};
+
 struct RcChannelsFrame : public Frame {
     static constexpr FrameType Type{FrameType::RcChannelsPacked};
 
@@ -337,7 +371,7 @@ struct RadioIdFrame : public ExtFrame {
     }
 };
 
-using FrameV = std::variant<BatterySensorFrame, LinkStatisticsFrame, GpsFrame, FlightModeFrame, RcChannelsFrame, PingFrame, DeviceInfoFrame, ParameterSettingsEntryFrame, ParameterReadFrame, ParameterWriteFrame, RadioIdFrame>;
+using FrameV = std::variant<BatterySensorFrame, LinkStatisticsFrame, GpsFrame, FlightModeFrame, AttitudeFrame, VarioFrame, RcChannelsFrame, PingFrame, DeviceInfoFrame, ParameterSettingsEntryFrame, ParameterReadFrame, ParameterWriteFrame, RadioIdFrame>;
 
 constexpr FrameV GetFrame(std::span<u8> data, FrameType type) {
     return [&]<size_t... Is>(std::index_sequence<Is...>) -> FrameV {

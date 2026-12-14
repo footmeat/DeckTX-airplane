@@ -25,7 +25,10 @@
 #include "crsf/crsf.h"
 #include "crsf/parameter.h"
 #include "serial/serial.h"
+#include "map/tiles.h"
 #include "plane_tracker.h"
+#include "settings.h"
+#include "ui/instruments.h"
 #include "ui/theme.h"
 #include "update/updater.h"
 #include "qrcodegen/qrcodegen.hpp"
@@ -68,6 +71,7 @@ class Controls {
     std::optional<crsf::RcChannelsData> channels{}; //!< The channels from the latest Update(), empty without a gamepad.
     bool fpvTogglePressed{}; //!< Set when the FPV view button (Y) is pressed, cleared by TakeFpvTogglePress().
     bool overlayTogglePressed{}; //!< Set when the controls overlay button (X) is pressed, cleared by TakeOverlayTogglePress().
+    bool mapTogglePressed{}; //!< Set when the map button (B) is pressed, cleared by TakeMapTogglePress().
 
   public:
     static constexpr u16 CrsfChannelMin{172 + 5}, CrsfChannelMid{992}, CrsfChannelMax{1811 - 5}, CrsfChannelDiff{CrsfChannelMax - CrsfChannelMin};
@@ -105,6 +109,15 @@ class Controls {
     bool TakeFpvTogglePress() {
         bool pressed{fpvTogglePressed};
         fpvTogglePressed = false;
+        return pressed;
+    }
+
+    /**
+     * @return If the map button (B) was pressed since the last call.
+     */
+    bool TakeMapTogglePress() {
+        bool pressed{mapTogglePressed};
+        mapTogglePressed = false;
         return pressed;
     }
 
@@ -157,6 +170,7 @@ class Controls {
 
         bool fpvButtonWasPressed{buttonStates[SDL_GAMEPAD_BUTTON_NORTH].pressed};
         bool overlayButtonWasPressed{buttonStates[SDL_GAMEPAD_BUTTON_WEST].pressed};
+        bool mapButtonWasPressed{buttonStates[SDL_GAMEPAD_BUTTON_EAST].pressed};
         for (size_t i{}; i < buttonStates.size(); i++) {
             bool pressed{static_cast<bool>(SDL_GetGamepadButton(gamepad, static_cast<SDL_GamepadButton>(i)))};
             ButtonState& buttonState{buttonStates[i]};
@@ -171,6 +185,8 @@ class Controls {
             fpvTogglePressed = true;
         if (buttonStates[SDL_GAMEPAD_BUTTON_WEST].pressed && !overlayButtonWasPressed)
             overlayTogglePressed = true;
+        if (buttonStates[SDL_GAMEPAD_BUTTON_EAST].pressed && !mapButtonWasPressed)
+            mapTogglePressed = true;
 
         constexpr u16 StickDeadzone{2000}, TriggerDeadzone{100};
 
@@ -641,7 +657,9 @@ class ElrsManager {
     std::optional<crsf::BatterySensorData> batteryData{};
     std::optional<crsf::GpsData> gpsData{};
     std::string flightMode{}; //!< The flight controller's name for its current mode, such as "ANGL" or "RTH".
-    std::chrono::steady_clock::time_point linkStatisticsTime{}, batteryTime{}, gpsTime{}, flightModeTime{}; //!< When each kind of telemetry last arrived.
+    std::optional<crsf::AttitudeData> attitudeData{};
+    std::optional<crsf::VarioData> varioData{};
+    std::chrono::steady_clock::time_point linkStatisticsTime{}, batteryTime{}, gpsTime{}, flightModeTime{}, attitudeTime{}, varioTime{}; //!< When each kind of telemetry last arrived.
 
     crsf::Device* FindDevice(crsf::Address address) {
         auto it{std::find_if(devices.begin(), devices.end(), [&](const crsf::Device& device) { return device.address == address; })};
@@ -675,6 +693,12 @@ class ElrsManager {
                     } else if constexpr (std::is_same_v<T, crsf::FlightModeFrame>) {
                         flightMode = frame.flightMode;
                         flightModeTime = std::chrono::steady_clock::now();
+                    } else if constexpr (std::is_same_v<T, crsf::AttitudeFrame>) {
+                        attitudeData = frame.attitude;
+                        attitudeTime = std::chrono::steady_clock::now();
+                    } else if constexpr (std::is_same_v<T, crsf::VarioFrame>) {
+                        varioData = frame.vario;
+                        varioTime = std::chrono::steady_clock::now();
                     } else if constexpr (std::is_same_v<T, crsf::PingFrame>) {
                         fmt::print("Ping frame\n");
                     } else if constexpr (std::is_same_v<T, crsf::DeviceInfoFrame>) {
@@ -819,6 +843,8 @@ class ElrsManager {
         std::optional<std::string> moduleName; //!< The TX module's name, such as "RadioMaster Ranger Nano".
         std::optional<std::string> rfMode; //!< The radio's packet rate, such as "LORA 150Hz".
         std::optional<int> txPowerMw;
+        std::optional<crsf::AttitudeData> attitude; //!< Pitch, roll and yaw, when fresh enough to draw a horizon.
+        std::optional<float> climbRate; //!< Meters per second, positive going up.
     };
 
     /**
@@ -845,6 +871,10 @@ class ElrsManager {
         for (const crsf::Device& device : devices)
             if (device.address == crsf::Address::CrsfTransmitter)
                 hud.moduleName = device.name;
+        if (attitudeData && now - attitudeTime < std::chrono::milliseconds{1000})
+            hud.attitude = attitudeData;
+        if (varioData && now - varioTime < MaxAge)
+            hud.climbRate = varioData->VerticalSpeed();
         return hud;
     }
 
@@ -1172,7 +1202,7 @@ static void DrawPlaneGps(nav::PlaneTracker& tracker, const std::optional<std::st
  * @brief Draws the GPS readout in the FPV view's top-right corner: flight mode, distance and direction home, height,
  * speed and satellites, or where the plane was last seen if the GPS signal is lost.
  */
-static void DrawFpvNavigation(const nav::PlaneTracker& tracker, const std::optional<std::string>& flightMode, const ImGuiViewport* viewport, ImGuiWindowFlags flags) {
+static void DrawFpvNavigation(const nav::PlaneTracker& tracker, const std::optional<std::string>& flightMode, const ImGuiViewport* viewport, ImGuiWindowFlags flags, bool tapesShown = false) {
     using namespace ui::color;
     if (!tracker.GpsSeen() && !flightMode)
         return;
@@ -1201,9 +1231,10 @@ static void DrawFpvNavigation(const nav::PlaneTracker& tracker, const std::optio
             double heightFeet{*tracker.HeightAboveHome() * nav::MetersToFeet};
             if (heightFeet > nav::FaaHeightLimitFeet)
                 ui::IconText(ICON_RULER_VERTICAL, Red, "%.0f ft  OVER 400", heightFeet);
-            else
+            else if (!tapesShown)
                 ui::IconText(ICON_RULER_VERTICAL, TextDim, "%.0f ft", heightFeet);
-            ui::IconText(ICON_GAUGE, TextDim, "%.0f mph", fix.groundSpeedKmh * nav::KmhToMph);
+            if (!tapesShown)
+                ui::IconText(ICON_GAUGE, TextDim, "%.0f mph", fix.groundSpeedKmh * nav::KmhToMph);
             ImGui::TextColored(TextDim, ICON_SATELLITE);
             ImGui::SameLine();
             ImGui::TextColored(fix.satellites >= 6 ? Green : Amber, "%d sats", fix.satellites);
@@ -1301,6 +1332,393 @@ static void DrawUpdateCard(update::Updater& updater, bool connected, bool& insta
     ui::EndCard();
 }
 
+/**
+ * @brief The status panel in the top-left corner of the FPV and map views: armed or safe, link and battery.
+ */
+static void DrawStatusPanel(const Controls& controls, const std::optional<ElrsManager::HudData>& hud, const ImGuiViewport* viewport, ImGuiWindowFlags flags) {
+    const float uiScale{ui::Scale()};
+    const float margin{16 * uiScale};
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + margin, viewport->WorkPos.y + margin));
+    ImGui::SetNextWindowBgAlpha(0.62f);
+    if (ImGui::Begin("Status", nullptr, flags | ImGuiWindowFlags_NoNav)) {
+        ImGui::PushFont(ui::fonts.hud);
+        if (!controls.HasGamepad())
+            ui::IconText(ICON_GAMEPAD, ui::color::Red, "NO CONTROLLER");
+        else if (controls.Armed())
+            ui::IconText(ICON_LOCK_OPEN, ui::color::Red, "ARMED  %d%%", static_cast<int>(controls.Throttle() * 100.0f + 0.5f));
+        else
+            ui::IconText(ICON_LOCK, ui::color::Green, "SAFE");
+
+        if (hud) {
+            ImGui::TextColored(ui::color::TextDim, ICON_SIGNAL);
+            ImGui::SameLine();
+            if (hud->linkQuality)
+                ImGui::TextColored(*hud->linkQuality >= 70 ? ui::color::Green : ui::color::Red, "%d%%", static_cast<int>(*hud->linkQuality));
+            else
+                ImGui::TextColored(ui::color::Amber, "no data");
+            if (hud->batteryVoltage) {
+                ImGui::SameLine(0, 22 * uiScale);
+                ui::IconText(ICON_BATTERY_HALF, ui::color::TextDim, "%.1f V", *hud->batteryVoltage);
+            }
+            ImGui::PopFont();
+        } else {
+            ui::IconText(ICON_WARNING, ui::color::Red, "NOT CONNECTED");
+            ImGui::PopFont();
+            ImGui::TextColored(ui::color::TextDim, "The plane gets no controls");
+        }
+        if (!controls.Armed() && controls.HasGamepad())
+            ImGui::TextColored(ui::color::TextDim, "Press " ArmButton " to arm");
+    }
+    ImGui::End();
+}
+
+/**
+ * @brief Where the map is looking, and how.
+ */
+struct MapState {
+    nav::Position center{39.8, -98.6}; //!< The middle of the USA until something better is known.
+    int zoom{4};
+    bool follow{true}; //!< Keep the plane in the middle.
+    bool placed{}; //!< Whether the view has been centered on something real yet.
+    int drawnTiles{}; //!< Map tiles drawn in the last frame, for tests.
+    char goToText[128]{}; //!< What was typed into "Go to".
+    bool goToFailed{}, goToRefocus{};
+};
+
+static constexpr double MapSaveRadiusMeters{1500.0}; //!< "Save area" covers this far around the middle of the map.
+static constexpr int MapSaveMinZoom{12};
+
+/**
+ * @brief Draws a plane symbol pointing along a heading, where 0 is north.
+ */
+static void DrawPlaneMarker(ImDrawList* draw, ImVec2 center, float size, double headingDegrees, ImU32 color) {
+    const float angle{static_cast<float>(nav::ToRadians(headingDegrees))};
+    auto point{[&](float x, float y) {
+        // Plane outline in units of size, nose up, then turned to the heading.
+        const float c{std::cos(angle)}, s{std::sin(angle)};
+        return ImVec2(center.x + (x * c - y * s) * size, center.y + (x * s + y * c) * size);
+    }};
+    const ImVec2 outline[]{point(0, -1.0f), point(0.14f, -0.55f), point(0.95f, 0.05f), point(0.95f, 0.22f), point(0.14f, 0.02f), point(0.12f, 0.6f), point(0.42f, 0.85f), point(0.42f, 0.98f),
+                           point(0, 0.88f), point(-0.42f, 0.98f), point(-0.42f, 0.85f), point(-0.12f, 0.6f), point(-0.14f, 0.02f), point(-0.95f, 0.22f), point(-0.95f, 0.05f), point(-0.14f, -0.55f)};
+    draw->AddConcavePolyFilled(outline, static_cast<int>(std::size(outline)), color);
+    draw->AddPolyline(outline, static_cast<int>(std::size(outline)), IM_COL32(0, 0, 0, 200), ImDrawFlags_Closed, 1.5f * ui::Scale());
+}
+
+/**
+ * @brief Draws a round marker with an icon in it, for home and the last known location.
+ */
+static void DrawIconMarker(ImDrawList* draw, ImVec2 center, const char* icon, ImVec4 tone) {
+    const float scale{ui::Scale()};
+    draw->AddCircleFilled(center, 17 * scale, IM_COL32(0, 0, 0, 120), 32);
+    draw->AddCircleFilled(center, 15 * scale, ui::color::U32(ui::color::Background), 32);
+    draw->AddCircle(center, 15 * scale, ui::color::U32(tone), 32, 2.5f * scale);
+    ImFont* font{ui::fonts.bold};
+    const ImVec2 size{font->CalcTextSizeA(font->FontSize * 0.9f, FLT_MAX, 0.0f, icon)};
+    draw->AddText(font, font->FontSize * 0.9f, ImVec2(center.x - size.x / 2, center.y - size.y / 2), ui::color::U32(tone), icon);
+}
+
+/**
+ * @brief The map view: saved map tiles (or a radar-style background), range rings around home, the flight path,
+ * home, the plane and its last known location, with a toolbar to zoom, follow the plane, change layer and save the
+ * area for offline use.
+ */
+static void DrawMapView(MapState& state, map::TileStore& tiles, Settings& settings, const nav::PlaneTracker& tracker, std::optional<double> planeHeading, const ImGuiViewport* viewport, ImGuiWindowFlags overlayFlags, bool& closeRequested) {
+    using namespace ui::color;
+    const float scale{ui::Scale()};
+    const auto& fix{tracker.LastFix()};
+    const auto& home{tracker.Home()};
+    const auto& lastKnown{tracker.GetLastKnown()};
+
+    if (!state.placed || (state.follow && tracker.HasLiveFix())) {
+        if (tracker.HasLiveFix()) {
+            state.center = fix->position;
+            state.placed = true;
+        } else if (home) {
+            state.center = *home;
+            state.placed = true;
+        } else if (lastKnown) {
+            state.center = lastKnown->position;
+            state.placed = true;
+        } else if (settings.mapLatitude != 0.0 || settings.mapLongitude != 0.0) {
+            state.center = {settings.mapLatitude, settings.mapLongitude};
+            state.placed = true;
+        }
+        if (state.placed && state.zoom < 10)
+            state.zoom = std::max(settings.mapZoom, 14);
+    }
+
+    ImGui::SetNextWindowPos(viewport->WorkPos);
+    ImGui::SetNextWindowSize(viewport->WorkSize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(0, 0));
+    ImGui::Begin("Map", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBringToFrontOnFocus | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
+    ImGui::PopStyleVar();
+    const ImVec2 origin{viewport->WorkPos}, size{viewport->WorkSize};
+    const ImVec2 middle{origin.x + size.x / 2, origin.y + size.y / 2};
+    ImDrawList* draw{ImGui::GetWindowDrawList()};
+
+    // Drag to pan (finger or mouse), wheel to zoom around the pointer.
+    ImGui::InvisibleButton("map canvas", size);
+    ImGuiIO& io{ImGui::GetIO()};
+    if (ImGui::IsItemActive() && ImGui::IsMouseDragging(ImGuiMouseButton_Left, 2.0f)) {
+        map::WorldPoint point{map::Project(state.center, state.zoom)};
+        point.x -= io.MouseDelta.x;
+        point.y -= io.MouseDelta.y;
+        state.center = map::Unproject(point, state.zoom);
+        state.follow = false;
+        state.placed = true;
+    }
+    auto zoomAround{[&](int newZoom, ImVec2 anchor) {
+        newZoom = std::clamp(newZoom, 3, 19);
+        if (newZoom == state.zoom)
+            return;
+        const ImVec2 offset{anchor.x - middle.x, anchor.y - middle.y};
+        map::WorldPoint point{map::Project(state.center, state.zoom)};
+        const nav::Position under{map::Unproject({point.x + offset.x, point.y + offset.y}, state.zoom)};
+        const map::WorldPoint after{map::Project(under, newZoom)};
+        state.center = map::Unproject({after.x - offset.x, after.y - offset.y}, newZoom);
+        state.zoom = newZoom;
+    }};
+    if (ImGui::IsItemHovered() && io.MouseWheel != 0.0f)
+        zoomAround(state.zoom + (io.MouseWheel > 0 ? 1 : -1), state.follow ? middle : io.MousePos);
+    if (ImGui::IsItemHovered() && ImGui::IsMouseDoubleClicked(ImGuiMouseButton_Left))
+        zoomAround(state.zoom + 1, state.follow ? middle : io.MousePos); // Double-tap to zoom in on a touchscreen.
+
+    const map::WorldPoint centerWorld{map::Project(state.center, state.zoom)};
+    auto toScreen{[&](nav::Position position) {
+        const map::WorldPoint point{map::Project(position, state.zoom)};
+        return ImVec2(static_cast<float>(middle.x + (point.x - centerWorld.x)), static_cast<float>(middle.y + (point.y - centerWorld.y)));
+    }};
+
+    // Map tiles, or a radar-style background with nothing saved.
+    const bool radar{settings.mapLayer == 2};
+    draw->AddRectFilled(origin, ImVec2(origin.x + size.x, origin.y + size.y), radar ? U32(FromHex(0x0B1712)) : U32(Background));
+    state.drawnTiles = 0;
+    tiles.BeginFrame();
+    if (!radar) {
+        const map::Layer layer{static_cast<map::Layer>(settings.mapLayer)};
+        const double left{centerWorld.x - size.x / 2}, top{centerWorld.y - size.y / 2};
+        const int count{1 << state.zoom};
+        const int x0{static_cast<int>(std::floor(left / map::TileSize))}, x1{static_cast<int>(std::floor((left + size.x) / map::TileSize))};
+        const int y0{std::max(0, static_cast<int>(std::floor(top / map::TileSize)))}, y1{std::min(count - 1, static_cast<int>(std::floor((top + size.y) / map::TileSize)))};
+        for (int y{y0}; y <= y1; y++)
+            for (int x{x0}; x <= x1; x++) {
+                const int wrapped{((x % count) + count) % count};
+                if (auto piece{tiles.Get(layer, {state.zoom, wrapped, y}, true)}) {
+                    const ImVec2 p0{static_cast<float>(origin.x + x * map::TileSize - left), static_cast<float>(origin.y + y * map::TileSize - top)};
+                    draw->AddImage(reinterpret_cast<ImTextureID>(piece->texture), p0, ImVec2(p0.x + static_cast<float>(map::TileSize) + 0.5f, p0.y + static_cast<float>(map::TileSize) + 0.5f), ImVec2(piece->u0, piece->v0), ImVec2(piece->u1, piece->v1));
+                    state.drawnTiles++;
+                }
+            }
+    }
+    if (radar || state.drawnTiles == 0) {
+        // A faint grid so panning still shows movement.
+        const double left{centerWorld.x - size.x / 2}, top{centerWorld.y - size.y / 2};
+        const ImU32 grid{IM_COL32(120, 200, 150, radar ? 28 : 18)};
+        for (double x{std::floor(left / 128) * 128}; x < left + size.x; x += 128)
+            draw->AddLine(ImVec2(static_cast<float>(origin.x + x - left), origin.y), ImVec2(static_cast<float>(origin.x + x - left), origin.y + size.y), grid);
+        for (double y{std::floor(top / 128) * 128}; y < top + size.y; y += 128)
+            draw->AddLine(ImVec2(origin.x, static_cast<float>(origin.y + y - top)), ImVec2(origin.x + size.x, static_cast<float>(origin.y + y - top)), grid);
+    }
+
+    // Range rings around home, labelled in feet or miles.
+    const double metersPerPixel{map::MetersPerPixel(state.center.latitude, state.zoom)};
+    if (home) {
+        const ImVec2 homePoint{toScreen(*home)};
+        const double spacing{map::NiceScaleMeters(130 * scale * metersPerPixel)};
+        const float diagonal{std::hypot(size.x, size.y)};
+        ImFont* font{ui::fonts.bold};
+        for (int ring{1}; ring <= 12; ring++) {
+            const float radius{static_cast<float>(ring * spacing / metersPerPixel)};
+            if (radius > diagonal + std::hypot(homePoint.x - middle.x, homePoint.y - middle.y))
+                break;
+            draw->AddCircle(homePoint, radius, IM_COL32(255, 255, 255, radar ? 70 : 90), 128, 1.5f * scale);
+            const std::string label{map::FormatScale(ring * spacing, map::ScaleInFeet(spacing))};
+            const ImVec2 labelSize{font->CalcTextSizeA(font->FontSize * 0.8f, FLT_MAX, 0.0f, label.c_str())};
+            const ImVec2 at{homePoint.x - labelSize.x / 2, homePoint.y - radius - labelSize.y - 2 * scale};
+            draw->AddRectFilled(ImVec2(at.x - 4 * scale, at.y), ImVec2(at.x + labelSize.x + 4 * scale, at.y + labelSize.y), IM_COL32(0, 0, 0, 120), 4 * scale);
+            draw->AddText(font, font->FontSize * 0.8f, at, IM_COL32(255, 255, 255, 220), label.c_str());
+        }
+    }
+
+    // The flight path, outlined so it shows on any background.
+    const auto& track{tracker.Track()};
+    if (track.size() >= 2) {
+        std::vector<ImVec2> points;
+        points.reserve(track.size() + 1);
+        for (const nav::Position& position : track)
+            points.push_back(toScreen(position));
+        if (fix)
+            points.push_back(toScreen(fix->position));
+        draw->AddPolyline(points.data(), static_cast<int>(points.size()), IM_COL32(0, 0, 0, 140), ImDrawFlags_None, 5.0f * scale);
+        draw->AddPolyline(points.data(), static_cast<int>(points.size()), U32(Cyan), ImDrawFlags_None, 2.5f * scale);
+    }
+
+    if (home)
+        DrawIconMarker(draw, toScreen(*home), ICON_HOUSE, Green);
+    if (lastKnown && !tracker.HasLiveFix() && tracker.SignalLost())
+        DrawIconMarker(draw, toScreen(lastKnown->position), ICON_LOCATION_DOT, Amber);
+    if (fix) {
+        const bool live{tracker.HasLiveFix()};
+        DrawPlaneMarker(draw, toScreen(fix->position), 22 * scale, planeHeading.value_or(fix->headingDegrees), live ? U32(FromHex(0xFFFFFF)) : U32(Amber));
+    } else if (lastKnown && !home) {
+        DrawIconMarker(draw, toScreen(lastKnown->position), ICON_LOCATION_DOT, Amber);
+    }
+
+    // Scale bar, bottom left.
+    {
+        const double meters{map::NiceScaleMeters(160 * scale * metersPerPixel)};
+        const float length{static_cast<float>(meters / metersPerPixel)};
+        const ImVec2 start{origin.x + 20 * scale, origin.y + size.y - 116 * scale};
+        draw->AddRectFilled(ImVec2(start.x - 8 * scale, start.y - 26 * scale), ImVec2(start.x + length + 8 * scale, start.y + 10 * scale), IM_COL32(0, 0, 0, 130), 6 * scale);
+        draw->AddLine(start, ImVec2(start.x + length, start.y), IM_COL32(255, 255, 255, 230), 3 * scale);
+        draw->AddLine(ImVec2(start.x, start.y - 6 * scale), ImVec2(start.x, start.y + 4 * scale), IM_COL32(255, 255, 255, 230), 2 * scale);
+        draw->AddLine(ImVec2(start.x + length, start.y - 6 * scale), ImVec2(start.x + length, start.y + 4 * scale), IM_COL32(255, 255, 255, 230), 2 * scale);
+        ImFont* font{ui::fonts.bold};
+        draw->AddText(font, font->FontSize * 0.85f, ImVec2(start.x, start.y - 24 * scale), IM_COL32(255, 255, 255, 230), map::FormatScale(meters, map::ScaleInFeet(meters)).c_str());
+    }
+    if (!radar) {
+        const ImVec2 textSize{ImGui::CalcTextSize(map::Attribution)};
+        const ImVec2 at{origin.x + size.x - textSize.x - 10 * scale, origin.y + size.y - textSize.y - 6 * scale};
+        draw->AddRectFilled(ImVec2(at.x - 6 * scale, at.y - 2 * scale), ImVec2(origin.x + size.x, origin.y + size.y), IM_COL32(0, 0, 0, 120), 4 * scale);
+        draw->AddText(at, IM_COL32(255, 255, 255, 200), map::Attribution);
+    }
+    ImGui::End();
+
+    if (!radar && state.drawnTiles == 0) {
+        ImGui::SetNextWindowPos(ImVec2(middle.x, middle.y - 60 * scale), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
+        ImGui::SetNextWindowBgAlpha(0.75f);
+        if (ImGui::Begin("No Map", nullptr, overlayFlags | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs)) {
+            ImGui::PushFont(ui::fonts.bold);
+            ui::IconText(ICON_MAP, Amber, "No saved map here");
+            ImGui::PopFont();
+            ImGui::TextColored(TextDim, tiles.Online() ? "Downloading..." : "With internet, the map downloads as you look around.");
+            ImGui::TextColored(TextDim, "Press Save area at home to keep it for the field.");
+        }
+        ImGui::End();
+    }
+
+    // Toolbar, bottom center, above the map credit line.
+    ImGui::SetNextWindowPos(ImVec2(middle.x, origin.y + size.y - 32 * scale), ImGuiCond_Always, ImVec2(0.5f, 1.0f));
+    ImGui::SetNextWindowBgAlpha(0.8f);
+    if (ImGui::Begin("Map Toolbar", nullptr, overlayFlags)) {
+        const float square{ImGui::GetFrameHeight()};
+        ImGui::PushFont(ui::fonts.bold);
+        if (ImGui::Button("\xe2\x88\x92", ImVec2(square, square)))
+            zoomAround(state.zoom - 1, middle);
+        ImGui::SameLine(0, 4 * scale);
+        if (ImGui::Button("+", ImVec2(square, square)))
+            zoomAround(state.zoom + 1, middle);
+        ImGui::PopFont();
+        ImGui::SameLine();
+        if (state.follow ? ui::PrimaryButton(ICON_LOCATION_ARROW "  Following plane") : ImGui::Button(ICON_LOCATION_ARROW "  Follow plane")) {
+            state.follow = !state.follow;
+            if (state.follow && tracker.LastFix())
+                state.center = tracker.LastFix()->position;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_HOUSE "  Home") && (home || lastKnown)) {
+            state.center = home ? *home : lastKnown->position;
+            state.follow = false;
+        }
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_MAGNIFYING_GLASS "  Go to")) {
+            ImGui::OpenPopup("Go to place");
+            state.goToFailed = false;
+        }
+        ImGui::SetNextWindowPos(ImVec2(middle.x, ImGui::GetWindowPos().y - 8 * scale), ImGuiCond_Appearing, ImVec2(0.5f, 1.0f));
+        if (ImGui::BeginPopup("Go to place")) {
+            ImGui::PushFont(ui::fonts.bold);
+            ImGui::TextUnformatted("Go to coordinates");
+            ImGui::PopFont();
+            ImGui::PushTextWrapPos(ImGui::GetCursorPosX() + 440 * scale);
+            ui::Hint("Type or paste them, like 38.2098, -84.5588. In Google Maps, right-click a spot (or long-press it on a phone) to see and copy its coordinates.");
+            ImGui::PopTextWrapPos();
+            if (ImGui::IsWindowAppearing() || state.goToRefocus)
+                ImGui::SetKeyboardFocusHere(); // Ready to type, and again after a mistake.
+            state.goToRefocus = false;
+            ImGui::SetNextItemWidth(440 * scale);
+            const bool entered{ImGui::InputTextWithHint("##coordinates", "latitude, longitude", state.goToText, sizeof(state.goToText), ImGuiInputTextFlags_EnterReturnsTrue)};
+            if (ImGui::IsItemEdited())
+                state.goToFailed = false;
+            if (state.goToFailed)
+                ImGui::TextColored(Amber, "Couldn't read that as coordinates.");
+            if (ui::PrimaryButton(ICON_MAGNIFYING_GLASS "  Go") || entered) {
+                if (const auto position{map::ParseCoordinates(state.goToText)}) {
+                    state.center = *position;
+                    state.zoom = std::max(state.zoom, 15);
+                    state.follow = false;
+                    state.placed = true;
+                    ImGui::CloseCurrentPopup();
+                } else {
+                    state.goToFailed = true;
+                    state.goToRefocus = true;
+                }
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel"))
+                ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+        static constexpr const char* LayerNames[]{ICON_MAP "  Satellite", ICON_MAP "  Topo", ICON_CROSSHAIRS "  Radar"};
+        if (ImGui::Button(LayerNames[settings.mapLayer]))
+            settings.mapLayer = (settings.mapLayer + 1) % 3;
+        ImGui::SameLine();
+        const map::TileStore::SaveProgress progress{tiles.GetSaveProgress()};
+        if (progress.active) {
+            if (ImGui::Button(fmt::format(ICON_DOWNLOAD "  Saving {} of {}  " ICON_XMARK, progress.done, progress.total).c_str()))
+                tiles.CancelSave();
+        } else if (ImGui::Button(ICON_DOWNLOAD "  Save area")) {
+            tiles.SaveArea(settings.mapLayer == 1 ? map::Layer::Topo : map::Layer::Satellite, state.center, MapSaveRadiusMeters, MapSaveMinZoom, 16);
+        }
+        ImGui::SameLine();
+        if (ui::PrimaryButton(ICON_XMARK "  Exit map (B)"))
+            closeRequested = true;
+    }
+    ImGui::End();
+
+    if (state.placed) {
+        settings.mapLatitude = state.center.latitude;
+        settings.mapLongitude = state.center.longitude;
+        settings.mapZoom = state.zoom;
+    }
+}
+
+/**
+ * @brief The Map card in the control panel: open the map, and what's saved for offline use.
+ */
+static void DrawMapCard(map::TileStore& tiles, bool& openMap) {
+    using namespace ui::color;
+    ui::BeginCard("map", ICON_MAP, "Map");
+    if (ui::PrimaryButton(ICON_MAP "  Open map (B)"))
+        openMap = true;
+    const map::TileStore::Usage usage{tiles.GetUsage()};
+    const map::TileStore::SaveProgress progress{tiles.GetSaveProgress()};
+    if (progress.active)
+        ui::IconText(ICON_DOWNLOAD, Accent, "Saving map: %d of %d", progress.done, progress.total);
+    else if (progress.total > 0 && progress.failed > 0)
+        ui::IconText(ICON_WARNING, Amber, "%d of %d map pieces couldn't be downloaded", progress.failed, progress.total);
+    if (usage.tiles > 0) {
+        ui::Hint("%d map pieces saved for offline use (%.1f MB).", usage.tiles, static_cast<double>(usage.bytes) / (1024.0 * 1024.0));
+        static bool confirmDelete{};
+        if (!confirmDelete) {
+            if (ImGui::SmallButton("Delete saved maps"))
+                confirmDelete = true;
+        } else {
+            ImGui::TextColored(Amber, "Delete all saved maps?");
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Delete"))
+                tiles.DeleteAll(), confirmDelete = false;
+            ImGui::SameLine();
+            if (ImGui::SmallButton("Keep"))
+                confirmDelete = false;
+        }
+    } else {
+        ui::Hint("No maps saved yet. At home with internet, open the map, move it to your flying field and press Save area. It then works at the field without internet.");
+    }
+    ui::EndCard();
+}
+
 #ifdef _WIN32
 // Let SDL pick Direct3D on Windows: not every Windows PC has Vulkan drivers, and a Vulkan window fails to open without them.
 constexpr SDL_WindowFlags GraphicsWindowFlag{0};
@@ -1363,7 +1781,7 @@ static int RunDeckTX(int argv, char** args) {
     Controls controls;
     FpvVideo video{renderer};
     bool fpvView{}; //!< Whether the full-screen FPV video view is showing instead of the control panel.
-    bool showControlsOverlay{true}; //!< Whether the FPV view shows the sticks and switches over the video (X toggles).
+    bool mapView{}; //!< Whether the map view is showing (B toggles).
     bool showQrCode{}; //!< Whether the panel shows a QR code of the plane's location for a phone to scan.
 
     std::filesystem::path trackerSavePath;
@@ -1372,6 +1790,20 @@ static int RunDeckTX(int argv, char** args) {
         SDL_free(prefPath);
     }
     nav::PlaneTracker tracker{trackerSavePath};
+
+    // Settings that stay between runs, saved shortly after they change.
+    const std::filesystem::path settingsPath{trackerSavePath.empty() ? std::filesystem::path{} : trackerSavePath.parent_path() / "settings.txt"};
+    Settings settings;
+    settings.Load(settingsPath);
+    Settings savedSettings{settings};
+    auto settingsChangedAt{std::chrono::steady_clock::now()};
+    bool& showControlsOverlay{settings.showControlsOverlay}; //!< Whether the FPV view shows the sticks and switches over the video (X toggles).
+
+    const std::filesystem::path mapCachePath{trackerSavePath.empty() ? std::filesystem::path{"maps"} : trackerSavePath.parent_path() / "maps"};
+    std::optional<map::TileStore> tiles;
+    tiles.emplace(renderer, mapCachePath);
+    MapState mapState;
+    mapState.zoom = settings.mapZoom;
 
     update::CleanUpAfterUpdate();
     update::Updater updater;
@@ -1432,8 +1864,47 @@ static int RunDeckTX(int argv, char** args) {
         tracker.Update(gpsReport, hud ? hud->gpsTime : std::chrono::steady_clock::time_point{}, controls.Armed());
         flightMode = hud ? hud->flightMode : std::nullopt;
 
-        if (controls.TakeFpvTogglePress())
+        // Flight instruments: INAV sends pitch as positive nose-down, so it's flipped unless set otherwise.
+        ui::InstrumentData instruments;
+        std::optional<double> planeHeading;
+        if (hud && hud->attitude) {
+            constexpr float Degrees{180.0f / std::numbers::pi_v<float>};
+            const float pitch{hud->attitude->Pitch() * Degrees}, roll{hud->attitude->Roll() * Degrees};
+            instruments.pitchDegrees = settings.flipPitch ? pitch : -pitch;
+            instruments.rollDegrees = settings.flipRoll ? -roll : roll;
+            planeHeading = std::fmod(hud->attitude->Yaw() * Degrees + 360.0, 360.0);
+        } else if (tracker.HasLiveFix() && tracker.LastFix()->groundSpeedKmh >= nav::PlaneTracker::HeadingSpeedKmh) {
+            planeHeading = tracker.LastFix()->headingDegrees;
+        }
+        if (planeHeading)
+            instruments.headingDegrees = static_cast<float>(*planeHeading);
+        if (tracker.HasLiveFix()) {
+            instruments.speedMph = tracker.LastFix()->groundSpeedKmh * static_cast<float>(nav::KmhToMph);
+            instruments.altitudeFeet = static_cast<float>(*tracker.HeightAboveHome() * nav::MetersToFeet);
+        }
+        if (hud && hud->climbRate)
+            instruments.climbFeetPerMinute = *hud->climbRate * 196.85f;
+
+        // Save settings a moment after they stop changing (dragging the map changes them every frame).
+        if (settings != savedSettings) {
+            if (std::chrono::steady_clock::now() - settingsChangedAt > std::chrono::seconds{2}) {
+                settings.Save(settingsPath);
+                savedSettings = settings;
+            }
+        } else {
+            settingsChangedAt = std::chrono::steady_clock::now();
+        }
+
+        if (controls.TakeFpvTogglePress()) {
             fpvView = !fpvView;
+            if (fpvView)
+                mapView = false;
+        }
+        if (controls.TakeMapTogglePress()) {
+            mapView = !mapView;
+            if (mapView)
+                fpvView = false;
+        }
         if (controls.TakeOverlayTogglePress() && fpvView)
             showControlsOverlay = !showControlsOverlay;
         if (fpvView)
@@ -1456,40 +1927,11 @@ static int RunDeckTX(int argv, char** args) {
         if (fpvView) {
             /* FPV view: the video fills the screen, with see-through status panels in the corners. */
             const float margin{16 * uiScale};
-            ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + margin, viewport->WorkPos.y + margin));
-            ImGui::SetNextWindowBgAlpha(0.62f);
-            if (ImGui::Begin("FPV Status", nullptr, OverlayFlags | ImGuiWindowFlags_NoNav)) {
-                ImGui::PushFont(ui::fonts.hud);
-                if (!controls.HasGamepad())
-                    ui::IconText(ICON_GAMEPAD, ui::color::Red, "NO CONTROLLER");
-                else if (controls.Armed())
-                    ui::IconText(ICON_LOCK_OPEN, ui::color::Red, "ARMED  %d%%", static_cast<int>(controls.Throttle() * 100.0f + 0.5f));
-                else
-                    ui::IconText(ICON_LOCK, ui::color::Green, "SAFE");
+            DrawStatusPanel(controls, hud, viewport, OverlayFlags);
+            if (settings.showInstruments)
+                ui::DrawFlightInstruments(viewport, instruments);
 
-                if (hud) {
-                    ImGui::TextColored(ui::color::TextDim, ICON_SIGNAL);
-                    ImGui::SameLine();
-                    if (hud->linkQuality)
-                        ImGui::TextColored(*hud->linkQuality >= 70 ? ui::color::Green : ui::color::Red, "%d%%", static_cast<int>(*hud->linkQuality));
-                    else
-                        ImGui::TextColored(ui::color::Amber, "no data");
-                    if (hud->batteryVoltage) {
-                        ImGui::SameLine(0, 22 * uiScale);
-                        ui::IconText(ICON_BATTERY_HALF, ui::color::TextDim, "%.1f V", *hud->batteryVoltage);
-                    }
-                    ImGui::PopFont();
-                } else {
-                    ui::IconText(ICON_WARNING, ui::color::Red, "NOT CONNECTED");
-                    ImGui::PopFont();
-                    ImGui::TextColored(ui::color::TextDim, "The plane gets no controls");
-                }
-                if (!controls.Armed() && controls.HasGamepad())
-                    ImGui::TextColored(ui::color::TextDim, "Press " ArmButton " to arm");
-            }
-            ImGui::End();
-
-            DrawFpvNavigation(tracker, flightMode, viewport, OverlayFlags);
+            DrawFpvNavigation(tracker, flightMode, viewport, OverlayFlags, settings.showInstruments && instruments.altitudeFeet.has_value());
 
             if (showControlsOverlay)
                 controls.DrawFpvOverlay(viewport);
@@ -1511,13 +1953,26 @@ static int RunDeckTX(int argv, char** args) {
             ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x - margin, viewport->WorkPos.y + viewport->WorkSize.y - margin), ImGuiCond_Always, ImVec2(1.0f, 1.0f));
             ImGui::SetNextWindowBgAlpha(0.62f);
             if (ImGui::Begin("FPV Exit", nullptr, OverlayFlags)) {
-                if (ImGui::Button(showControlsOverlay ? ICON_EYE_SLASH "  Hide controls (X)" : ICON_EYE "  Show controls (X)"))
+                if (ImGui::Button(showControlsOverlay ? ICON_EYE_SLASH "  Controls (X)" : ICON_EYE "  Controls (X)"))
                     showControlsOverlay = !showControlsOverlay;
+                ImGui::SameLine();
+                if (ImGui::Button(settings.showInstruments ? ICON_EYE_SLASH "  Instruments" : ICON_COMPASS "  Instruments"))
+                    settings.showInstruments = !settings.showInstruments;
+                ImGui::SameLine();
+                if (ImGui::Button(ICON_MAP "  Map (B)"))
+                    fpvView = false, mapView = true;
                 ImGui::SameLine();
                 if (ui::PrimaryButton(ICON_XMARK "  Exit FPV (Y)"))
                     fpvView = false;
             }
             ImGui::End();
+        } else if (mapView) {
+            bool closeMap{};
+            DrawMapView(mapState, *tiles, settings, tracker, planeHeading, viewport, OverlayFlags, closeMap);
+            DrawStatusPanel(controls, hud, viewport, OverlayFlags);
+            DrawFpvNavigation(tracker, flightMode, viewport, OverlayFlags);
+            if (closeMap)
+                mapView = false;
         } else {
             using namespace ui::color;
             ImGui::SetNextWindowPos(viewport->WorkPos);
@@ -1564,7 +2019,7 @@ static int RunDeckTX(int argv, char** args) {
                 const std::string versionText{UpdateSummary(updater)};
                 const ImGuiStyle& style{ImGui::GetStyle()};
                 ImGui::PushFont(ui::fonts.bold);
-                const float fpvWidth{ImGui::CalcTextSize(ICON_VIDEO "  FPV view (Y)").x + style.FramePadding.x * 2};
+                const float fpvWidth{ImGui::CalcTextSize(ICON_VIDEO "  FPV view (Y)").x + style.FramePadding.x * 2 + ImGui::CalcTextSize(ICON_MAP "  Map (B)").x + style.FramePadding.x * 2 + style.ItemSpacing.x};
                 const float exitWidth{fullscreen ? ImGui::CalcTextSize(ICON_POWER_OFF "  Exit").x + style.FramePadding.x * 2 + style.ItemSpacing.x : 0.0f};
                 ImGui::PopFont();
                 const float versionWidth{ImGui::CalcTextSize(versionText.c_str()).x + 16 * uiScale};
@@ -1579,6 +2034,9 @@ static int RunDeckTX(int argv, char** args) {
                 } else {
                     ImGui::SameLine();
                 }
+                if (ui::PrimaryButton(ICON_MAP "  Map (B)"))
+                    mapView = true;
+                ImGui::SameLine();
                 if (ui::PrimaryButton(ICON_VIDEO "  FPV view (Y)"))
                     fpvView = true;
                 if (fullscreen) {
@@ -1692,6 +2150,13 @@ static int RunDeckTX(int argv, char** args) {
                     ImGui::SameLine();
                     ImGui::AlignTextToFramePadding();
                     ui::Checkbox("Controls on video (X)", &showControlsOverlay);
+                    ui::Checkbox("Flight instruments on video", &settings.showInstruments);
+                    if (ImGui::TreeNodeEx(ICON_SLIDERS "  Horizon direction", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen)) {
+                        ui::Hint("With the propeller off, tilt the plane nose up: the horizon line should move down. Bank right: the horizon should tilt left side down. If either goes the wrong way, flip it here.");
+                        ui::Checkbox("Flip pitch (ArduPilot)", &settings.flipPitch);
+                        ImGui::SameLine();
+                        ui::Checkbox("Flip roll", &settings.flipRoll);
+                    }
                     if (!video.status.empty() && !devices.empty())
                         ui::Hint("%s", video.status.c_str());
                     else if (video.IsOpen() && !video.mode.empty())
@@ -1717,6 +2182,7 @@ static int RunDeckTX(int argv, char** args) {
                 if (!gpsFirst)
                     DrawPlaneGps(tracker, flightMode, manager.has_value(), showQrCode);
                 drawVideoCard();
+                DrawMapCard(*tiles, mapView);
             }
             ImGui::EndChild();
             if (twoColumns) {
@@ -1728,6 +2194,7 @@ static int RunDeckTX(int argv, char** args) {
                 if (!gpsFirst)
                     DrawPlaneGps(tracker, flightMode, manager.has_value(), showQrCode);
                 drawVideoCard();
+                DrawMapCard(*tiles, mapView);
                 ImGui::EndChild();
             }
         }
@@ -1745,6 +2212,8 @@ static int RunDeckTX(int argv, char** args) {
 
     manager.reset();
     tracker.Save();
+    settings.Save(settingsPath);
+    tiles.reset(); // Its textures belong to the renderer, which goes with the window.
     video.Shutdown();
     SDL_DestroyWindow(window);
 

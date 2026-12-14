@@ -12,6 +12,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include <fmt/format.h>
 
@@ -181,6 +182,8 @@ class PlaneTracker {
     static constexpr float HeadingSpeedKmh{5.0f}; //!< Slower than this, the GPS direction of travel isn't reliable.
     static constexpr auto SignalLostAfter{std::chrono::seconds{3}}; //!< No GPS report for this long means the signal is lost.
     static constexpr auto SaveInterval{std::chrono::seconds{2}};
+    static constexpr double TrackSpacingMeters{2.0}; //!< The flight path keeps a point every this many meters.
+    static constexpr size_t MaxTrackPoints{20000}; //!< About 40 km of flying; the oldest half is dropped past this.
 
     struct LastKnown {
         Position position;
@@ -195,6 +198,7 @@ class PlaneTracker {
     std::chrono::steady_clock::time_point lastFixTime{};
     std::optional<Position> home;
     float homeAltitude{};
+    std::vector<Position> track; //!< The flight path since the last arming on the ground, oldest first.
     bool wasArmed{};
     bool homePending{}; //!< Armed without a GPS fix: take home from the first fix while still on the ground.
     std::optional<LastKnown> lastKnown;
@@ -267,6 +271,11 @@ class PlaneTracker {
             report = newReport;
             reportTime = newReportTime;
             if (newReport->HasFix()) {
+                if (track.empty() || DistanceMeters(track.back(), newReport->position) >= TrackSpacingMeters) {
+                    track.push_back(newReport->position);
+                    if (track.size() > MaxTrackPoints)
+                        track.erase(track.begin(), track.begin() + static_cast<std::ptrdiff_t>(track.size() / 2));
+                }
                 lastFix = newReport;
                 lastFixTime = newReportTime;
                 lastKnown = LastKnown{.position = newReport->position, .time = std::time(nullptr), .fromEarlierSession = false};
@@ -277,8 +286,10 @@ class PlaneTracker {
         bool liveFix{HasLiveFix(now)};
         bool onGround{liveFix && lastFix->groundSpeedKmh < OnGroundSpeedKmh};
         if (armed && !wasArmed) {
-            if (onGround)
+            if (onGround) {
                 SetHome(*lastFix); // A new flight starts here.
+                track.assign(1, lastFix->position);
+            }
             else if (!home)
                 homePending = true;
         }
@@ -343,6 +354,13 @@ class PlaneTracker {
 
     const std::optional<Position>& Home() const {
         return home;
+    }
+
+    /**
+     * @return The flight path since the plane was last armed on the ground, oldest point first.
+     */
+    const std::vector<Position>& Track() const {
+        return track;
     }
 
     const std::optional<LastKnown>& GetLastKnown() const {

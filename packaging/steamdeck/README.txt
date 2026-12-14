@@ -1,4 +1,4 @@
-DeckTX - airplane throttle build, version 10
+DeckTX - airplane throttle build, version 11
 ============================================
 
 This is DeckTX by Mark Collins (PixelyIon), based on its release v6 (commit efa02a6),
@@ -63,6 +63,9 @@ built for the Steam Deck with changes for fixed-wing planes:
   see-through panels on the FPV screen. When the plane's GPS signal is lost, its last
   known location and QR code move to the top.
 
+  Version 11 adds a live map with offline maps for the field, and flight instruments on the
+  FPV view (see below).
+
 Controls (Mode 2)
 -----------------
   Right stick left/right  -> CH1  Roll (ailerons)
@@ -75,6 +78,59 @@ Controls (Mode 2)
   View (back)             -> CH8 toggle
   Y                       -> FPV video view on/off (not sent to the plane)
   X                       -> controls overlay on/off in the FPV view (not sent to the plane)
+  B                       -> map on/off (not sent to the plane)
+
+Map (version 11)
+----------------
+  Press B, or tap "Map", to see where the plane is on a map. Press B again, or tap
+  "Exit map", to go back. The controls keep being sent the whole time, and B isn't
+  sent to the plane.
+    - The plane is the white arrow, pointing the way it's flying (amber when its GPS
+      signal is lost). Its path since you armed it is drawn behind it in blue.
+    - The green house is home. The circles around it show the distance from home.
+    - Drag to move the map. Zoom with - and +, or double-tap where you want to look closer.
+    - "Follow plane" keeps the plane in the middle. "Home" jumps back to home.
+    - "Go to" moves the map to coordinates you type or paste, like 38.2098, -84.5588.
+      In Google Maps, right-click a spot (or long-press it on a phone) to get them.
+      For the Deck's keyboard, press STEAM + X.
+    - The layer button switches between Satellite (aerial photos), Topo (roads,
+      buildings and contour lines) and Radar (no map: home, the circles and the plane
+      on a dark background, so it needs nothing saved).
+
+  Using the map at a field with no internet:
+    The map pictures download from the internet (the USGS National Map: free, public
+    domain, United States only), so save your field before you go:
+      1. At home, with internet, open the map and put your flying field in the middle
+         ("Go to", or drag and zoom).
+      2. Press "Save area". It saves about a mile (1.5 km) around the middle of the
+         map, from the wide view down to close up: about a minute and a few megabytes.
+         It saves the layer showing, so do it once on Satellite and once on Topo if you
+         want both.
+      3. At the field the saved map shows without internet. Anywhere not saved says
+         "No saved map here", and Radar always works. The closest zoom levels enlarge
+         the most detailed picture, so they look softer.
+    With internet, the map also keeps whatever you look at. The Map card in the control
+    panel shows how much is saved, with "Delete saved maps".
+
+Flight instruments (version 11)
+-------------------------------
+  With a flight controller that sends its attitude (INAV does, through ELRS), the FPV
+  view shows instruments over the video, like a real plane's:
+    - An artificial horizon in the middle that tilts and moves with the plane, with pitch
+      marks every 5 degrees and the bank angle on the arc at the top. The amber symbol is
+      your plane.
+    - A heading tape across the top, with the compass heading in the box.
+    - Speed on the left (mph) and height above home on the right (feet), with the climb
+      rate under it. These need the plane's GPS.
+  Without attitude data the horizon isn't shown, and the heading comes from the GPS
+  while moving. Hide them all with the "Instruments" button in the FPV view, or
+  "Flight instruments on video" in the FPV video card.
+
+  Check the horizon once on the bench, propeller off: tilt the plane nose up and the
+  horizon line should move down; bank it right and the horizon should tilt left side
+  down, like the view from a real cockpit. If either goes the wrong way, flip it under
+  "Horizon direction" in the FPV video card. INAV needs no flip; ArduPilot flight
+  controllers usually need "Flip pitch".
 
 Updates (version 9)
 -------------------
