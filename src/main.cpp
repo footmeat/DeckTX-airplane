@@ -1803,7 +1803,8 @@ static int RunDeckTX(int argv, char** args) {
     std::optional<map::TileStore> tiles;
     tiles.emplace(renderer, mapCachePath);
     MapState mapState;
-    mapState.zoom = settings.mapZoom;
+    if (settings.mapLatitude != 0.0 || settings.mapLongitude != 0.0)
+        mapState.zoom = settings.mapZoom; // Otherwise it opens on the whole country, ready to find the field.
 
     update::CleanUpAfterUpdate();
     update::Updater updater;
