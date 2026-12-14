@@ -1,4 +1,5 @@
 build/
 .cache/
 .vscode
-.vsbuild-win/
+.vs
+build-win/
