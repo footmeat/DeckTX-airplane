@@ -3,3 +3,4 @@ build/
 .vscode
 .vs
 build-win/
+__pycache__/
