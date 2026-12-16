@@ -62,6 +62,21 @@
 #define ICON_ARROW_RIGHT "\xef\x81\xa1"
 #define ICON_TOGGLE_ON "\xef\x88\x85"
 #define ICON_DISPLAY "\xef\x8e\x90"
+#define ICON_STOPWATCH "\xef\x8b\xb2"
+#define ICON_ROCKET "\xef\x84\xb5"
+#define ICON_LIST_CHECK "\xef\x82\xae"
+#define ICON_VOLUME_HIGH "\xef\x80\xa8"
+#define ICON_VOLUME_XMARK "\xef\x9a\xa9"
+#define ICON_BOOK "\xef\x80\xad"
+#define ICON_FOLDER_OPEN "\xef\x81\xbc"
+#define ICON_FILM "\xef\x80\x88"
+#define ICON_CARET_LEFT "\xef\x83\x99"
+#define ICON_CARET_RIGHT "\xef\x83\x9a"
+#define ICON_CARET_UP "\xef\x83\x98"
+#define ICON_CARET_DOWN "\xef\x83\x97"
+#define ICON_CIRCLE_DOT "\xef\x86\x92"
+#define ICON_SQUARE "\xef\x83\x88"
+#define ICON_BELL "\xef\x83\xb3"
 
 namespace ui {
 /**

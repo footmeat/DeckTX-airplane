@@ -2,7 +2,9 @@
  * Copyright © Mark Collins
  */
 #include <algorithm>
+#include <cctype>
 #include <cmath>
+#include <cstring>
 #include <cfloat>
 #include <ctime>
 #include <filesystem>
@@ -22,12 +24,21 @@
 #include "common/scope.h"
 #include "common/thread_name.h"
 
+#include "alerts.h"
+#include "audio/player.h"
+#include "battery.h"
+#include "checklist.h"
 #include "crsf/crsf.h"
 #include "crsf/parameter.h"
+#include "feedback.h"
+#include "flight_log.h"
+#include "launch.h"
 #include "serial/serial.h"
 #include "map/tiles.h"
 #include "plane_tracker.h"
 #include "settings.h"
+#include "trims.h"
+#include "video/recorder.h"
 #include "ui/instruments.h"
 #include "ui/theme.h"
 #include "update/updater.h"
@@ -103,6 +114,112 @@ static std::string MappingSummary(const mapping::ControlMapping& controlMapping)
     return text;
 }
 
+/**
+ * @return A trim as words, like "right 3" or "nose up 2", or "centered".
+ */
+static std::string TrimText(TrimAxis axis, int value) {
+    if (value == 0)
+        return "centered";
+    const int steps{std::abs(value)};
+    if (axis == TrimAxis::Pitch)
+        return fmt::format("nose {} {}", value < 0 ? "up" : "down", steps);
+    return fmt::format("{} {}", value < 0 ? "left" : "right", steps);
+}
+
+/**
+ * @return Which buttons trim, in words, such as "D-pad: left and right trim roll, down is nose up, up is nose down."
+ */
+static std::string TrimButtonsText() {
+    using mapping::Function;
+    const bool dpad{Key(Function::TrimRollLeft) == "D-pad left" && Key(Function::TrimRollRight) == "D-pad right" && Key(Function::TrimNoseUp) == "D-pad down" && Key(Function::TrimNoseDown) == "D-pad up"};
+    std::string text;
+    if (dpad) {
+        text = "D-pad: left and right trim roll, down is nose up, up is nose down";
+    } else {
+        auto add{[&](Function function, const char* what) {
+            if (!Key(function).empty())
+                text += fmt::format("{}{} {}", text.empty() ? "" : ", ", Key(function), what);
+        }};
+        add(Function::TrimRollLeft, "trims roll left");
+        add(Function::TrimRollRight, "roll right");
+        add(Function::TrimNoseUp, "nose up");
+        add(Function::TrimNoseDown, "nose down");
+    }
+    if (!Key(Function::TrimRudderLeft).empty() || !Key(Function::TrimRudderRight).empty())
+        text += fmt::format("{}{} and {} trim the rudder", text.empty() ? "" : "; ", Key(Function::TrimRudderLeft).empty() ? "-" : Key(Function::TrimRudderLeft), Key(Function::TrimRudderRight).empty() ? "-" : Key(Function::TrimRudderRight));
+    return text;
+}
+
+/**
+ * @brief The trims: each with buttons to nudge it by touch, and one to center them all.
+ * @param buttonsWork Whether the trim buttons on the controller work right now.
+ */
+static void DrawTrims(Trims& trims, bool buttonsWork) {
+    using namespace ui::color;
+    const float scale{ui::Scale()};
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(TextDim, "Trims");
+    ImGui::SameLine(86 * scale);
+    const float button{ImGui::GetFrameHeight()};
+    const float valueWidth{ImGui::CalcTextSize("U25").x + 10 * scale};
+    const float right{ImGui::GetCursorScreenPos().x - ImGui::GetCursorPosX() + ImGui::GetContentRegionMax().x};
+    bool first{true};
+    auto one{[&](const char* name, TrimAxis axis, const char* lessIcon, const char* moreIcon) {
+        const float width{ImGui::CalcTextSize(name).x + 6 * scale + button * 2 + valueWidth + 8 * scale};
+        if (!first) {
+            ImGui::SameLine(0, 16 * scale);
+            if (ImGui::GetCursorScreenPos().x + width > right) {
+                ImGui::NewLine(); // Wrap on a narrow screen.
+                ImGui::SetCursorPosX(86 * scale);
+            }
+        }
+        first = false;
+        ImGui::PushID(name);
+        ImGui::BeginGroup();
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(TextDim, "%s", name);
+        ImGui::SameLine(0, 6 * scale);
+        if (ImGui::Button(lessIcon, ImVec2(button, 0)))
+            trims.Nudge(axis, -1);
+        ImGui::SameLine(0, 4 * scale);
+        const int value{trims[axis]};
+        const char* letter{axis == TrimAxis::Pitch ? (value < 0 ? "U" : "D") : (value < 0 ? "L" : "R")};
+        const std::string shown{value == 0 ? std::string{"0"} : fmt::format("{}{}", letter, std::abs(value))};
+        ImGui::PushFont(ui::fonts.bold);
+        const float textWidth{ImGui::CalcTextSize(shown.c_str()).x};
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (valueWidth - textWidth) / 2);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextColored(value == 0 ? TextDim : Amber, "%s", shown.c_str());
+        ImGui::PopFont();
+        ImGui::SameLine(0, (valueWidth - textWidth) / 2 + 4 * scale);
+        if (ImGui::Button(moreIcon, ImVec2(button, 0)))
+            trims.Nudge(axis, 1);
+        ImGui::EndGroup();
+        ImGui::PopID();
+    }};
+    one("Roll", TrimAxis::Roll, ICON_CARET_LEFT, ICON_CARET_RIGHT);
+    one("Pitch", TrimAxis::Pitch, ICON_CARET_DOWN, ICON_CARET_UP); // Down is nose up, like pulling the stick back.
+    one("Rudder", TrimAxis::Yaw, ICON_CARET_LEFT, ICON_CARET_RIGHT);
+
+    ImGui::SetCursorPosX(86 * scale);
+    ImGui::BeginDisabled(trims.Centered());
+    if (ImGui::Button(ICON_CROSSHAIRS "  Center all"))
+        trims = {};
+    ImGui::EndDisabled();
+    ImGui::SameLine(0, 12 * scale);
+    const std::string how{TrimButtonsText()};
+    ImGui::BeginGroup();
+    ImGui::PushTextWrapPos(0.0f);
+    if (how.empty())
+        ui::Hint("No trim buttons set: use the arrows, or set them in Control mapping.");
+    else if (buttonsWork)
+        ui::Hint("%s.", how.c_str());
+    else
+        ui::Hint("%s (while connected, or in the FPV view).", how.c_str());
+    ImGui::PopTextWrapPos();
+    ImGui::EndGroup();
+}
+
 class Controls {
   private:
     SDL_Gamepad* gamepad{};
@@ -120,6 +237,27 @@ class Controls {
     bool mapTogglePressed{}; //!< Set when the map button is pressed, cleared by TakeMapTogglePress().
     std::array<float, 4> inputs{}; //!< See Inputs().
     bool lowRates{}; //!< Low rates are on.
+    bool armBlocked{}; //!< Arming is held back until the pre-flight checklist is done.
+    bool helpersActive{}; //!< The trim, launch and record buttons work (while connected or in the FPV view).
+    std::array<TrimRepeat, 6> trimRepeat{}; //!< Holding a trim button keeps trimming.
+    LaunchAssist launch;
+
+  public:
+    /**
+     * @brief Something the controls did that the rest of the app reacts to, such as with a sound.
+     */
+    struct Event {
+        enum class Type { Trim, Launch, ArmRefused, RecordPressed } type;
+        TrimAxis axis{};
+        int trim{}; //!< The trim after the change.
+        int direction{}; //!< Which way it was pushed: -1 or 1.
+        bool trimAtEnd{}; //!< The trim couldn't move further.
+        LaunchAssist::Event launchEvent{};
+        int count{}; //!< The countdown number, for a launch count.
+    };
+
+  private:
+    std::vector<Event> events;
 
   public:
     static constexpr u16 CrsfChannelMin{172 + 5}, CrsfChannelMid{992}, CrsfChannelMax{1811 - 5}, CrsfChannelDiff{CrsfChannelMax - CrsfChannelMin};
@@ -153,6 +291,51 @@ class Controls {
 
     bool LowRates() const {
         return lowRates;
+    }
+
+    /**
+     * @brief Holds arming back (the pre-flight checklist isn't done); a press of the arm button is then refused.
+     */
+    void BlockArming(bool blocked) {
+        armBlocked = blocked;
+    }
+
+    /**
+     * @brief Whether the trim, launch and record buttons work. They share the D-pad and A with moving around the
+     * screen, so in preview mode they only work in the FPV view.
+     */
+    void SetHelpersActive(bool active) {
+        helpersActive = active;
+    }
+
+    bool HelpersActive() const {
+        return helpersActive;
+    }
+
+    const LaunchAssist& Launch() const {
+        return launch;
+    }
+
+    /**
+     * @brief The hand-launch button, also pressed from the screen.
+     */
+    void PressLaunch() {
+        for (LaunchAssist::Event event : launch.Press(Armed(), std::chrono::steady_clock::now()))
+            events.push_back({.type = Event::Type::Launch, .launchEvent = event, .count = launch.CountValue()});
+    }
+
+    std::vector<Event> TakeEvents() {
+        std::vector<Event> taken;
+        taken.swap(events);
+        return taken;
+    }
+
+    /**
+     * @brief Runs the controller's rumble motors for a while.
+     */
+    void Rumble(u16 low, u16 high, u32 milliseconds) {
+        if (gamepad)
+            SDL_RumbleGamepad(gamepad, low, high, milliseconds);
     }
 
     /**
@@ -232,7 +415,7 @@ class Controls {
     /**
      * @brief Reads the gamepad and computes the channels, through the control mapping and the sensitivity settings.
      */
-    const std::optional<crsf::RcChannelsData>& Update(const Sensitivity& sensitivity, const mapping::ControlMapping& controlMapping) {
+    const std::optional<crsf::RcChannelsData>& Update(const Sensitivity& sensitivity, const mapping::ControlMapping& controlMapping, Trims& trims, int launchThrottle, int launchCountdown) {
         using mapping::Function;
         SDL_LockJoysticks();
         SCOPE_EXIT(SDL_UnlockJoysticks());
@@ -303,8 +486,16 @@ class Controls {
             functionHeld[index] = held;
             if (!pressed || suppressFunctions)
                 continue;
+            if (function == Function::Arm && !functionToggled[index] && armBlocked) {
+                events.push_back({.type = Event::Type::ArmRefused});
+                continue; // The checklist comes first.
+            }
             if (kind == mapping::Kind::Switch && !holdMode[index])
                 functionToggled[index] = !functionToggled[index];
+            else if (function == Function::HandLaunch && helpersActive)
+                PressLaunch();
+            else if (function == Function::Record && helpersActive)
+                events.push_back({.type = Event::Type::RecordPressed});
             else if (function == Function::FpvView)
                 fpvTogglePressed = true;
             else if (function == Function::ControlsOverlay)
@@ -314,6 +505,27 @@ class Controls {
         }
         lowRates = SwitchOn(Function::LowRates);
 
+        // Trims: a step when pressed, then a steady stream while held.
+        const auto now{std::chrono::steady_clock::now()};
+        constexpr std::array<std::tuple<Function, TrimAxis, int>, 6> TrimButtons{{
+            {Function::TrimRollLeft, TrimAxis::Roll, -1},
+            {Function::TrimRollRight, TrimAxis::Roll, 1},
+            {Function::TrimNoseUp, TrimAxis::Pitch, -1},
+            {Function::TrimNoseDown, TrimAxis::Pitch, 1},
+            {Function::TrimRudderLeft, TrimAxis::Yaw, -1},
+            {Function::TrimRudderRight, TrimAxis::Yaw, 1},
+        }};
+        for (size_t i{}; i < TrimButtons.size(); i++) {
+            const auto [function, axis, direction]{TrimButtons[i]};
+            const bool held{FunctionHeld(function) && helpersActive && !suppressFunctions};
+            for (int steps{trimRepeat[i].Update(held, now)}; steps > 0; steps--) {
+                const int before{trims[axis]};
+                const int after{trims.Nudge(axis, direction)};
+                events.push_back({.type = Event::Type::Trim, .axis = axis, .trim = after, .direction = direction, .trimAtEnd = before == after});
+                if (before == after)
+                    break;
+            }
+        }
         // The flight controls, with right and up positive.
         auto stick{[&](Function function) { return std::clamp(mapping::AxisValue(controlMapping[function], raw), -1.0f, 1.0f); }};
         float throttleInput{std::clamp(mapping::AxisValue(controlMapping[Function::Throttle], raw), 0.0f, 1.0f)};
@@ -336,11 +548,20 @@ class Controls {
         }};
         auto switchValue{[&](Function function) -> u16 { return SwitchOn(function) ? CrsfChannelMid : CrsfChannelMin; }};
 
+        // The hand-launch helper can hold the throttle up while the plane is thrown.
+        launch.Configure(launchThrottle, launchCountdown);
+        const float triggerThrottle{ThrottleOutput(inputs[2], sensitivity)};
+        for (LaunchAssist::Event event : launch.Update(Armed(), triggerThrottle, static_cast<float>(sensitivity.throttleLimit) / 100.0f, now))
+            events.push_back({.type = Event::Type::Launch, .launchEvent = event, .count = launch.CountValue()});
+
+        auto stickChannel{[&](int input, const AxisSensitivity& axis, TrimAxis trimAxis) {
+            return centered(ApplyTrim(StickOutput(inputs[input], sensitivity.Effective(axis, lowRates), sensitivity.deadzone), trims[trimAxis], axis.reverse));
+        }};
         crsf::RcChannelsData crsfChannels{};
-        crsfChannels.set(0, centered(StickOutput(inputs[0], sensitivity.Effective(sensitivity.roll, lowRates), sensitivity.deadzone)));
-        crsfChannels.set(1, centered(StickOutput(inputs[1], sensitivity.Effective(sensitivity.pitch, lowRates), sensitivity.deadzone)));
-        crsfChannels.set(2, Armed() ? throttle(ThrottleOutput(inputs[2], sensitivity)) : CrsfChannelMin);
-        crsfChannels.set(3, centered(StickOutput(inputs[3], sensitivity.Effective(sensitivity.yaw, lowRates), sensitivity.deadzone)));
+        crsfChannels.set(0, stickChannel(0, sensitivity.roll, TrimAxis::Roll));
+        crsfChannels.set(1, stickChannel(1, sensitivity.pitch, TrimAxis::Pitch));
+        crsfChannels.set(2, Armed() ? throttle(launch.Apply(triggerThrottle)) : CrsfChannelMin);
+        crsfChannels.set(3, stickChannel(3, sensitivity.yaw, TrimAxis::Yaw));
         crsfChannels.set(4, switchValue(Function::Arm));
         crsfChannels.set(5, switchValue(Function::Aux2));
         crsfChannels.set(6, switchValue(Function::Aux3));
@@ -436,7 +657,7 @@ class Controls {
      * @param openSensitivity Set when the stick sensitivity settings should open.
      * @param openMapping Set when the control mapping screen should open.
      */
-    void DrawUi(const Sensitivity& sensitivity, const mapping::ControlMapping& controlMapping, bool& openSensitivity, bool& openMapping) {
+    void DrawUi(const Sensitivity& sensitivity, const mapping::ControlMapping& controlMapping, Trims& trims, bool& openSensitivity, bool& openMapping) {
         using namespace ui::color;
         const float scale{ui::Scale()};
         ui::BeginCard("controls", ICON_GAMEPAD, "Controls");
@@ -522,6 +743,9 @@ class Controls {
             ImGui::EndGroup();
 
             ImGui::Dummy(ImVec2(0, 2 * scale));
+            DrawTrims(trims, helpersActive);
+
+            ImGui::Dummy(ImVec2(0, 2 * scale));
             ui::Checkbox("Show raw controller input", &showJoystickData);
             if (showJoystickData) {
                 ImGui::TextColored(TextDim, "%s", SDL_GetGamepadName(gamepad));
@@ -581,6 +805,7 @@ class FpvVideo {
   public:
     bool available{}; //!< Whether camera support could be started at all.
     std::string status{}; //!< A message about the video's state, empty while video is flowing.
+    video::Recorder* recorder{}; //!< Gets every frame, to record it.
 
     explicit FpvVideo(SDL_Renderer* renderer)
         : renderer{renderer} {
@@ -710,6 +935,8 @@ class FpvVideo {
     }
 
     void SubmitFrame(SDL_Surface* frame) {
+        if (recorder)
+            recorder->Submit(frame);
         if (!texture || frame->w != textureWidth || frame->h != textureHeight || frame->format != frameFormat) {
             if (texture)
                 SDL_DestroyTexture(texture);
@@ -968,6 +1195,7 @@ class ElrsManager {
 
     struct HudData {
         std::optional<u8> linkQuality; //!< Uplink package success rate in %.
+        std::optional<int> rssiDbm; //!< Uplink signal strength at the receiver.
         std::optional<float> batteryVoltage;
         std::optional<crsf::GpsData> gps; //!< The latest GPS report however old it is, so the last position is kept.
         std::chrono::steady_clock::time_point gpsTime{}; //!< When the GPS report arrived.
@@ -988,8 +1216,10 @@ class ElrsManager {
         HudData hud{};
         auto now{std::chrono::steady_clock::now()};
         constexpr auto MaxAge{std::chrono::seconds{2}};
-        if (linkStatistics && now - linkStatisticsTime < MaxAge)
+        if (linkStatistics && now - linkStatisticsTime < MaxAge) {
             hud.linkQuality = linkStatistics->uplinkLinkQuality;
+            hud.rssiDbm = static_cast<int>(std::lround(linkStatistics->UplinkRssi1()));
+        }
         if (batteryData && now - batteryTime < MaxAge)
             hud.batteryVoltage = batteryData->Voltage();
         hud.gps = gpsData;
@@ -1185,6 +1415,43 @@ static std::string FormatWallTime(std::time_t time) {
     char buffer[64]{};
     std::strftime(buffer, sizeof(buffer), "%b %d, %I:%M %p", local);
     return buffer;
+}
+
+/**
+ * @return A duration like "3:07", or "1:02:07" past an hour.
+ */
+static std::string FormatDuration(double seconds) {
+    const long total{std::max(0L, static_cast<long>(seconds))};
+    if (total >= 3600)
+        return fmt::format("{}:{:02}:{:02}", total / 3600, total / 60 % 60, total % 60);
+    return fmt::format("{}:{:02}", total / 60, total % 60);
+}
+
+/**
+ * @return A long duration in words, like "1 h 24 min" or "12 min".
+ */
+static std::string FormatLongDuration(double seconds) {
+    const long minutes{std::lround(seconds / 60.0)};
+    if (minutes >= 60)
+        return fmt::format("{} h {} min", minutes / 60, minutes % 60);
+    return fmt::format("{} min", minutes);
+}
+
+/**
+ * @return A file:// link to a folder, for opening it in the file manager.
+ */
+static std::string FileUrl(const std::filesystem::path& path) {
+    std::string url{"file://"};
+#ifdef _WIN32
+    url += "/";
+#endif
+    for (unsigned char character : path.generic_u8string()) {
+        if (std::isalnum(character) || std::strchr("/-_.~:", character))
+            url += static_cast<char>(character);
+        else
+            url += fmt::format("%{:02X}", character);
+    }
+    return url;
 }
 
 /**
@@ -1467,7 +1734,7 @@ static void DrawUpdateCard(update::Updater& updater, bool connected, bool& insta
 /**
  * @brief The status panel in the top-left corner of the FPV and map views: armed or safe, link and battery.
  */
-static void DrawStatusPanel(const Controls& controls, const std::optional<ElrsManager::HudData>& hud, const ImGuiViewport* viewport, ImGuiWindowFlags flags) {
+static void DrawStatusPanel(const Controls& controls, const std::optional<ElrsManager::HudData>& hud, const FlightLog& flightLog, int flightMinutes, bool recording, const alerts::Monitor& alertMonitor, const ImGuiViewport* viewport, ImGuiWindowFlags flags) {
     const float uiScale{ui::Scale()};
     const float margin{16 * uiScale};
     ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + margin, viewport->WorkPos.y + margin));
@@ -1494,13 +1761,37 @@ static void DrawStatusPanel(const Controls& controls, const std::optional<ElrsMa
                 ImGui::TextColored(ui::color::Amber, "no data");
             if (hud->batteryVoltage) {
                 ImGui::SameLine(0, 22 * uiScale);
-                ui::IconText(ICON_BATTERY_HALF, ui::color::TextDim, "%.1f V", *hud->batteryVoltage);
+                if (alertMonitor.BatteryLow()) {
+                    const ImVec4 tone{alertMonitor.BatteryCritical() ? ui::color::Red : ui::color::Amber};
+                    ImGui::TextColored(tone, ICON_BATTERY_QUARTER);
+                    ImGui::SameLine();
+                    ImGui::TextColored(tone, "%.1f V", *hud->batteryVoltage);
+                } else {
+                    ui::IconText(ICON_BATTERY_HALF, ui::color::TextDim, "%.1f V", *hud->batteryVoltage);
+                }
             }
             ImGui::PopFont();
         } else {
             ui::IconText(ICON_WARNING, ui::color::Red, "NOT CONNECTED");
             ImGui::PopFont();
             ImGui::TextColored(ui::color::TextDim, "The plane gets no controls");
+        }
+        // The flight timer and the recording light.
+        const double seconds{flightLog.ArmedSeconds()};
+        if (flightLog.InFlight() || recording) {
+            ImGui::PushFont(ui::fonts.hud);
+            if (flightLog.InFlight()) {
+                const int limit{flightMinutes * 60};
+                const ImVec4 tone{limit > 0 && seconds >= limit ? ui::color::Red : limit > 0 && seconds >= limit - 60 ? ui::color::Amber : ui::color::Text};
+                ui::IconText(ICON_STOPWATCH, ui::color::TextDim, "%s", "");
+                ImGui::SameLine(0, 0);
+                ImGui::TextColored(tone, "%s", FormatDuration(seconds).c_str());
+                if (recording)
+                    ImGui::SameLine(0, 22 * uiScale);
+            }
+            if (recording)
+                ui::IconText(ICON_CIRCLE_DOT, ui::color::Red, "REC");
+            ImGui::PopFont();
         }
         if (!controls.Armed() && controls.HasGamepad() && !Key(mapping::Function::Arm).empty())
             ImGui::TextColored(ui::color::TextDim, "Press %s to arm", Key(mapping::Function::Arm).c_str());
@@ -1565,6 +1856,33 @@ static void DrawResponseCurve(float side, bool centered, const std::function<flo
         draw->AddCircleFilled(dot, 4.5f * scale, U32(Amber), 24);
     }
     ImGui::Dummy(ImVec2(side, side));
+}
+
+/**
+ * @brief A slider with its name on the left and its value on the right, sized for a finger.
+ * @param text The value as shown, such as "75%" or "3 s".
+ * @param widest The widest value it can show, to line the sliders up.
+ * @return If it changed.
+ */
+static bool ValueSlider(const char* label, int* value, int min, int max, float labelWidth, const std::function<std::string(int)>& text, const char* widest) {
+    const float scale{ui::Scale()};
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextUnformatted(label);
+    ImGui::SameLine(labelWidth);
+    ImGui::PushStyleVar(ImGuiStyleVar_FramePadding, ImVec2(10 * scale, 9 * scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_GrabMinSize, 22 * scale);
+    const float valueWidth{ImGui::CalcTextSize(widest).x + 10 * scale};
+    ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x - valueWidth);
+    const bool changed{ImGui::SliderInt(fmt::format("##{}", label).c_str(), value, min, max, "", ImGuiSliderFlags_AlwaysClamp)};
+    ImGui::PopStyleVar(2);
+    ImGui::SameLine(0, 0);
+    const std::string shown{text(*value)};
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + valueWidth - ImGui::CalcTextSize(shown.c_str()).x);
+    ImGui::AlignTextToFramePadding();
+    ImGui::PushFont(ui::fonts.bold);
+    ImGui::TextUnformatted(shown.c_str());
+    ImGui::PopFont();
+    return changed;
 }
 
 /**
@@ -1994,6 +2312,16 @@ static void DrawMappingView(mapping::ControlMapping& controlMapping, MappingScre
             row(function, width);
         ui::EndCard();
     }};
+    auto helpersCard{[&] {
+        ui::BeginCard("map helpers", ICON_ROCKET, "Trims and helpers", "work while connected, or in the FPV view");
+        constexpr std::array HelperFunctions{Function::TrimRollLeft, Function::TrimRollRight, Function::TrimNoseUp, Function::TrimNoseDown, Function::TrimRudderLeft, Function::TrimRudderRight, Function::HandLaunch, Function::Record};
+        float width{};
+        for (Function function : HelperFunctions)
+            width = std::max(width, ImGui::CalcTextSize(mapping::Info(function).name).x + 20 * scale);
+        for (Function function : HelperFunctions)
+            row(function, width);
+        ui::EndCard();
+    }};
     auto checksCard{[&] {
         std::vector<std::pair<ImVec4, std::string>> lines;
         if (controlMapping[Function::Arm].type == mapping::Binding::Type::None)
@@ -2025,6 +2353,7 @@ static void DrawMappingView(mapping::ControlMapping& controlMapping, MappingScre
     if (!twoColumns) {
         layoutCard();
         appCard();
+        helpersCard();
         checksCard();
     }
     ImGui::EndChild();
@@ -2033,6 +2362,7 @@ static void DrawMappingView(mapping::ControlMapping& controlMapping, MappingScre
         ImGui::BeginChild("mapping right", ImVec2(columnWidth, 0), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoBackground);
         layoutCard();
         appCard();
+        helpersCard();
         checksCard();
         ImGui::EndChild();
     }
@@ -2686,6 +3016,472 @@ constexpr SDL_WindowFlags GraphicsWindowFlag{0};
 constexpr SDL_WindowFlags GraphicsWindowFlag{SDL_WINDOW_VULKAN};
 #endif
 
+/**
+ * @brief What the flying helpers keep between frames: banners, recording, timer callouts and the checklist rows.
+ */
+struct HelperState {
+    std::string toast; //!< A short note over the FPV video, such as a trim change.
+    std::chrono::steady_clock::time_point toastUntil{};
+    std::chrono::steady_clock::time_point refusedUntil{}; //!< Arming was refused for the checklist: say so until then.
+    bool manualRecording{}, autoRecording{};
+    std::optional<std::chrono::steady_clock::time_point> disarmedAt;
+    std::string lastRecordingError;
+    int lastMinuteSaid{};
+    bool saidOneLeft{};
+    std::optional<std::chrono::steady_clock::time_point> lastLandCall;
+    bool wasInFlight{}, wasArmed{}, wasLowRates{};
+    bool checklistShown{}; //!< The finished checklist is opened up again.
+    bool hadLink{};
+    std::optional<std::chrono::steady_clock::time_point> linkDownSince;
+    std::vector<checklist::Row> rows; //!< The checklist as of this frame.
+    bool openFlightSettings{};
+};
+
+/**
+ * @brief The Flight card: the flight timer, the hand-launch helper, the battery and the alert settings at a glance.
+ */
+static void DrawFlightCard(Settings& settings, Controls& controls, const FlightLog& flightLog, const BatteryMonitor& battery, bool connected, bool& openSettings) {
+    using namespace ui::color;
+    using mapping::Function;
+    const float scale{ui::Scale()};
+    ui::BeginCard("flight", ICON_STOPWATCH, "Flight", "timer, hand launch and alerts");
+
+    // The timer, big.
+    const double seconds{flightLog.ArmedSeconds()};
+    const int limit{settings.flightMinutes * 60};
+    const bool counting{flightLog.Counting()};
+    ImVec4 tone{counting ? Text : TextDim};
+    if (limit > 0 && seconds >= limit)
+        tone = Red;
+    else if (limit > 0 && seconds >= limit - 60 && counting)
+        tone = Amber;
+    ImGui::PushFont(ui::fonts.title);
+    ImGui::TextColored(tone, "%s", FormatDuration(seconds).c_str());
+    ImGui::PopFont();
+    ImGui::SameLine(0, 14 * scale);
+    ImGui::BeginGroup();
+    ImGui::PushFont(ui::fonts.bold);
+    if (limit > 0)
+        ImGui::TextColored(TextDim, "of %s", FormatDuration(limit).c_str());
+    else
+        ImGui::TextColored(TextDim, "no time limit");
+    ImGui::PopFont();
+    const char* state{counting ? "counting while armed" : flightLog.InFlight() ? "paused while disarmed" : seconds > 0 ? "last flight" : "starts when you arm"};
+    ui::Hint("%s", state);
+    ImGui::EndGroup();
+    {
+        const char* label{ICON_GEAR "  Flight settings"};
+        const float width{ImGui::CalcTextSize(label).x + ImGui::GetStyle().FramePadding.x * 2};
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - width);
+        if (ImGui::Button(label))
+            openSettings = true;
+    }
+
+    // The hand-launch helper.
+    ImGui::Dummy(ImVec2(0, 2 * scale));
+    const LaunchAssist& launch{controls.Launch()};
+    const std::string& launchKey{Key(Function::HandLaunch)};
+    const std::string& throttleKey{Key(Function::Throttle)};
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextColored(TextDim, ICON_ROCKET);
+    ImGui::SameLine();
+    switch (launch.GetPhase()) {
+        case LaunchAssist::Phase::Countdown:
+            ImGui::TextColored(Amber, "Launch in %d...", launch.CountValue());
+            break;
+        case LaunchAssist::Phase::SpinUp:
+        case LaunchAssist::Phase::Hold:
+            ImGui::TextColored(Red, "Holding %d%% throttle: throw! Pull %s past it to take over.", static_cast<int>(std::lround(launch.LaunchThrottle() * 100.0f)), throttleKey.empty() ? "the throttle" : throttleKey.c_str());
+            break;
+        default:
+            if (settings.launchCountdown > 0)
+                ImGui::TextUnformatted(fmt::format("Hand launch{}: counts {} down, then holds {}% for the throw", launchKey.empty() ? "" : fmt::format(" ({})", launchKey), settings.launchCountdown, settings.launchThrottle).c_str());
+            else
+                ImGui::TextUnformatted(fmt::format("Hand launch{}: holds {}% for the throw", launchKey.empty() ? "" : fmt::format(" ({})", launchKey), settings.launchThrottle).c_str());
+            break;
+    }
+    ImGui::SameLine();
+    if (launch.Active()) {
+        if (ui::DangerButton(ICON_XMARK "  Cancel###launch"))
+            controls.PressLaunch();
+    } else {
+        ImGui::BeginDisabled(!controls.Armed());
+        if (ImGui::Button(ICON_ROCKET "  Launch###launch"))
+            controls.PressLaunch();
+        ImGui::EndDisabled();
+    }
+    if (!controls.Armed() && !launch.Active())
+        ui::Hint("Arm first. Then the motor spins up to the launch throttle and stays there until you take over with the trigger. Press again to stop.");
+
+    // The plane's battery.
+    ImGui::TextColored(TextDim, ICON_BATTERY_HALF);
+    ImGui::SameLine();
+    switch (battery.GetKind()) {
+        case BatteryMonitor::Kind::Pack: {
+            const float perCell{battery.PerCell().value_or(0.0f)};
+            const float low{settings.batteryLowCell / 100.0f}, critical{settings.batteryCriticalCell / 100.0f};
+            ImGui::TextColored(perCell < critical ? Red : perCell < low ? Amber : Text, "%dS pack, %.1f V (%.2f V per cell)", battery.Cells(), battery.Voltage().value_or(0.0f), perCell);
+            ImGui::SameLine();
+            ui::Hint("warns at %.2f V and %.2f V per cell", low, critical);
+            break;
+        }
+        case BatteryMonitor::Kind::ReceiverSupply:
+            ImGui::TextColored(Amber, "Only the receiver's own %.1f V shows", battery.Voltage().value_or(0.0f));
+            ui::Hint("For battery warnings, connect the receiver's voltage wire (EXT-V on an ER6) to the flight battery.");
+            break;
+        default:
+            ImGui::TextColored(TextDim, "%s", connected ? "No battery voltage from the plane" : "Battery voltage shows once connected");
+            break;
+    }
+
+    // Alerts at a glance.
+    ImGui::TextColored(TextDim, "%s", settings.voice || settings.beeps ? ICON_VOLUME_HIGH : ICON_VOLUME_XMARK);
+    ImGui::SameLine();
+    auto onOff{[](bool on) { return on ? "on" : "off"; }};
+    ImGui::TextColored(TextDim, "Voice %s  ·  beeps %s  ·  rumble %s  ·  volume %d%%", onOff(settings.voice), onOff(settings.beeps), onOff(settings.rumble), settings.volume);
+    ui::EndCard();
+}
+
+/**
+ * @brief The pre-flight checklist card. Once it's done for this battery it folds down to one line.
+ */
+static void DrawChecklistCard(checklist::Checklist& list, HelperState& state, const Settings& settings, bool connected) {
+    using namespace ui::color;
+    using checklist::State;
+    const float scale{ui::Scale()};
+    const int remaining{checklist::Checklist::Remaining(state.rows)};
+    const bool done{list.Satisfied() || remaining == 0};
+    const std::string subtitle{list.Skipped() ? std::string{"skipped this time"} : done ? std::string{"done"} : fmt::format("{} to go", remaining)};
+    ui::BeginCard("checklist", ICON_LIST_CHECK, "Pre-flight checklist", subtitle.c_str());
+
+    if (std::chrono::steady_clock::now() < state.refusedUntil) {
+        ImGui::PushFont(ui::fonts.bold);
+        ui::IconText(ICON_LOCK, Red, "Arming waits for the checklist: finish it, or skip it this time.");
+        ImGui::PopFont();
+    }
+
+    if (done && !state.checklistShown) {
+        ImGui::AlignTextToFramePadding();
+        ui::IconText(ICON_CIRCLE_CHECK, Green, "%s", list.Skipped() ? "Skipped for this battery" : "Done for this battery");
+        ImGui::SameLine(0, 16 * scale);
+        if (ImGui::Button("Show list"))
+            state.checklistShown = true;
+        ImGui::SameLine();
+        if (ImGui::Button(ICON_ROTATE "  Start over"))
+            list.Reset();
+        ui::EndCard();
+        return;
+    }
+
+    ImGui::PushTextWrapPos(0.0f);
+    for (const checklist::Row& row : state.rows) {
+        if (row.manualIndex >= 0) {
+            const size_t index{static_cast<size_t>(row.manualIndex)};
+            bool ticked{list.ticked[index]};
+            if (ui::Checkbox(fmt::format("{}##check{}", row.text, row.manualIndex).c_str(), &ticked))
+                list.ticked[index] = ticked;
+            if (!ticked) {
+                ImGui::Indent(30 * scale);
+                ui::Hint("%s", row.detail.c_str());
+                ImGui::Unindent(30 * scale);
+            }
+            continue;
+        }
+        const char* icon{row.state == State::Pass ? ICON_CIRCLE_CHECK : row.state == State::Warn ? ICON_WARNING : ICON_XMARK};
+        const ImVec4 tone{row.state == State::Pass ? Green : row.state == State::Warn ? Amber : Red};
+        if (row.detail.empty())
+            ui::IconText(icon, tone, "%s", row.text.c_str());
+        else
+            ui::IconText(icon, tone, "%s  ·  %s", row.text.c_str(), row.detail.c_str());
+    }
+    ImGui::PopTextWrapPos();
+
+    ImGui::Dummy(ImVec2(0, 2 * scale));
+    if (!list.Satisfied()) {
+        if (ImGui::Button("Skip this time"))
+            list.Skip();
+        ImGui::SameLine();
+    }
+    if (ImGui::Button(ICON_ROTATE "  Start over")) {
+        list.Reset();
+        state.checklistShown = false;
+    }
+    if (state.checklistShown) {
+        ImGui::SameLine();
+        if (ImGui::Button("Hide list"))
+            state.checklistShown = false;
+    }
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    if (!settings.checklistRequired)
+        ui::Hint("Not needed to arm (Flight settings).");
+    else
+        ui::Hint("%s", connected ? "Needed before the first arm on each battery." : "Needed before the first arm, once connected.");
+    ui::EndCard();
+}
+
+/**
+ * @brief The Flight log card: the logbook's totals and latest flights, and the video recording.
+ * @param toggleRecording Set when the record button is pressed.
+ */
+static void DrawFlightLogCard(const FlightLog& log, const video::Recorder::Status& recording, const std::filesystem::path& videoFolder, bool canRecord, bool& toggleRecording) {
+    using namespace ui::color;
+    const float scale{ui::Scale()};
+    const std::string subtitle{log.TotalFlights() == 0 ? std::string{"no flights yet"} : fmt::format("{} flight{}, {} in the air", log.TotalFlights(), log.TotalFlights() == 1 ? "" : "s", FormatLongDuration(log.TotalSeconds()))};
+    ui::BeginCard("flight log", ICON_BOOK, "Flight log", subtitle.c_str());
+
+    // Video recording.
+    if (recording.recording) {
+        ImGui::AlignTextToFramePadding();
+        ImGui::PushFont(ui::fonts.bold);
+        ui::IconText(ICON_CIRCLE_DOT, Red, "Recording  %s", FormatDuration(recording.seconds).c_str());
+        ImGui::PopFont();
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        ui::Hint("%.0f MB", static_cast<double>(recording.bytes) / 1e6);
+        ImGui::SameLine();
+        if (ui::DangerButton((WithKey(ICON_SQUARE "  Stop", mapping::Function::Record) + "###record").c_str()))
+            toggleRecording = true;
+    } else {
+        ImGui::BeginDisabled(!canRecord);
+        if (ImGui::Button((WithKey(ICON_CIRCLE_DOT "  Record video", mapping::Function::Record) + "###record").c_str()))
+            toggleRecording = true;
+        ImGui::EndDisabled();
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        if (!recording.error.empty())
+            ImGui::TextColored(Amber, ICON_WARNING "  %s", recording.error.c_str());
+        else if (!recording.file.empty())
+            ui::Hint("Last: %s (%s)", recording.file.filename().string().c_str(), FormatDuration(recording.seconds).c_str());
+        else
+            ui::Hint("%s", canRecord ? "Saves the FPV video as an MP4" : "Plug in a video receiver to record");
+    }
+
+    // The latest flights.
+    if (!log.Recent().empty()) {
+        ImGui::Dummy(ImVec2(0, 2 * scale));
+        int shown{};
+        for (const FlightLog::Entry& entry : log.Recent()) {
+            if (shown++ >= 4)
+                break;
+            ImGui::TextColored(TextDim, "%s", FormatWallTime(entry.start).c_str());
+            ImGui::SameLine(150 * scale);
+            ImGui::PushFont(ui::fonts.bold);
+            ImGui::TextUnformatted(FormatDuration(entry.armedSeconds).c_str());
+            ImGui::PopFont();
+            std::string details;
+            if (entry.startVolts && entry.minVolts)
+                details += fmt::format("{:.1f} " ICON_ARROW_RIGHT " {:.1f} V", *entry.startVolts, *entry.minVolts);
+            if (entry.minLinkQuality)
+                details += fmt::format("{}link {}% at worst", details.empty() ? "" : "  ·  ", *entry.minLinkQuality);
+            if (entry.signalLosses)
+                details += fmt::format("  ·  {} signal loss{}", entry.signalLosses, entry.signalLosses == 1 ? "" : "es");
+            if (!entry.videoFile.empty())
+                details += "  ·  " ICON_FILM;
+            ImGui::SameLine(220 * scale);
+            ImGui::TextColored(TextDim, "%s", details.c_str());
+        }
+    }
+
+    ImGui::Dummy(ImVec2(0, 2 * scale));
+    if (ImGui::Button(ICON_FOLDER_OPEN "  Videos"))
+        SDL_OpenURL(FileUrl(videoFolder).c_str());
+    ImGui::SameLine();
+    if (ImGui::Button(ICON_FOLDER_OPEN "  Flight logs"))
+        SDL_OpenURL(FileUrl(log.Folder()).c_str());
+    ImGui::SameLine();
+    ImGui::AlignTextToFramePadding();
+    ui::Hint("Each flight's controls and telemetry are saved as a spreadsheet (CSV).");
+    ui::EndCard();
+}
+
+/**
+ * @brief The flight settings: hand launch, timer, alerts, battery warnings, checklist and recording.
+ */
+static void DrawFlightSettingsView(Settings& settings, const Controls& controls, audio::Player& player, RumbleSequencer& rumble, const BatteryMonitor& battery, const std::filesystem::path& videoFolder, const ImGuiViewport* viewport, bool& close) {
+    using namespace ui::color;
+    using mapping::Function;
+    const float scale{ui::Scale()};
+    const bool armed{controls.Armed()};
+
+    ImGui::SetNextWindowPos(viewport->WorkPos);
+    ImGui::SetNextWindowSize(viewport->WorkSize);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(20 * scale, 14 * scale));
+    ImGui::Begin("Flight settings", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoBackground);
+    ImGui::PopStyleVar();
+
+    ImGui::PushFont(ui::fonts.title);
+    ImGui::TextColored(Accent, ICON_GEAR);
+    ImGui::SameLine();
+    ImGui::TextUnformatted("Flight settings");
+    ImGui::PopFont();
+    {
+        const std::string done{WithKey(ICON_CHECK "  Done", Function::Map) + "###done"};
+        const float width{ImGui::CalcTextSize(done.c_str(), nullptr, true).x + ImGui::GetStyle().FramePadding.x * 2};
+        ImGui::SameLine(ImGui::GetWindowContentRegionMax().x - width);
+        if (ui::PrimaryButton(done.c_str()))
+            close = true;
+    }
+    ui::Hint("Helpers for flying: the hand launch, the flight timer, spoken and rumble alerts, the pre-flight checklist and video recording.");
+
+    ImGui::BeginChild("flight settings body", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
+    const ImVec2 available{ImGui::GetContentRegionAvail()};
+    const float gutter{16 * scale};
+    const bool twoColumns{available.x >= 900 * scale};
+    const float columnWidth{twoColumns ? std::floor((available.x - gutter) / 2) : available.x};
+    const float labelWidth{110 * scale};
+    auto percent{[](int value) { return fmt::format("{}%", value); }};
+    auto volts{[](int value) { return fmt::format("{:.2f} V", value / 100.0); }};
+
+    auto launchCard{[&] {
+        const std::string& key{Key(Function::HandLaunch)};
+        ui::BeginCard("settings launch", ICON_ROCKET, "Hand launch", key.empty() ? "no button set" : fmt::format("press {} when armed", key).c_str());
+        ImGui::BeginDisabled(armed);
+        ValueSlider("Throttle", &settings.launchThrottle, 30, 100, labelWidth, percent, "100%");
+        ValueSlider("Countdown", &settings.launchCountdown, 0, 5, labelWidth, [](int value) { return value ? fmt::format("{} s", value) : std::string{"none"}; }, "none");
+        ImGui::EndDisabled();
+        ImGui::PushTextWrapPos(0.0f);
+        ui::Hint("Arm, press the launch button and hold the plane. After the countdown the motor spins up to this throttle and stays there while you throw. Pull the trigger past it to take over, or press the button again to stop. %s",
+            armed ? "Disarm to change these." : "Most planes like 60-80% for a throw.");
+        ImGui::PopTextWrapPos();
+        ui::EndCard();
+    }};
+    auto timerCard{[&] {
+        ui::BeginCard("settings timer", ICON_STOPWATCH, "Flight timer", "counts while armed");
+        ValueSlider("Time limit", &settings.flightMinutes, 0, 30, labelWidth, [](int value) { return value ? fmt::format("{} min", value) : std::string{"off"}; }, "30 min");
+        ui::Checkbox("Say the flight time every minute", &settings.minuteCallouts);
+        ui::Hint("At the limit it says \"time to land\", with \"one minute left\" before. Time a full battery on the ground first, and set it a little shorter.");
+        ui::EndCard();
+    }};
+    auto alertsCard{[&] {
+        ui::BeginCard("settings alerts", ICON_BELL, "Alerts", "sound and rumble");
+        ui::Checkbox("Spoken alerts", &settings.voice);
+        ImGui::SameLine(0, 18 * scale);
+        ui::Checkbox("Beeps", &settings.beeps);
+        ImGui::SameLine(0, 18 * scale);
+        ui::Checkbox("Rumble", &settings.rumble);
+        ValueSlider("Volume", &settings.volume, 0, 100, labelWidth, percent, "100%");
+        if (ImGui::Button(ICON_VOLUME_HIGH "  Test")) {
+            player.SetVolume(settings.volume);
+            if (settings.voice)
+                player.Say(audio::Voice::BatteryLow);
+            if (settings.beeps)
+                player.Play(alerts::Tone::TrimCenter);
+            if (settings.rumble)
+                rumble.Play(alerts::Rumble::Warning);
+        }
+        ImGui::SameLine();
+        ImGui::AlignTextToFramePadding();
+        if (!player.Available())
+            ImGui::TextColored(Amber, ICON_WARNING "  %s", player.Error().c_str());
+        else
+            ui::Hint("Says battery, signal, video and controller problems, arming, and the flight time.");
+        ui::EndCard();
+    }};
+    auto batteryCard{[&] {
+        ui::BeginCard("settings battery", ICON_BATTERY_QUARTER, "Battery warnings", "volts per cell, under load");
+        if (ValueSlider("Low", &settings.batteryLowCell, 320, 380, labelWidth, volts, "3.80 V"))
+            settings.batteryCriticalCell = std::min(settings.batteryCriticalCell, settings.batteryLowCell - 5);
+        if (ValueSlider("Critical", &settings.batteryCriticalCell, 300, 375, labelWidth, volts, "3.80 V"))
+            settings.batteryLowCell = std::max(settings.batteryLowCell, settings.batteryCriticalCell + 5);
+        const int cells{battery.GetKind() == BatteryMonitor::Kind::Pack ? battery.Cells() : 3};
+        ui::Hint("For a %dS pack: \"battery low\" at %.1f V, \"land now\" at %.1f V. Needs the plane to send its battery voltage.", cells, cells * settings.batteryLowCell / 100.0, cells * settings.batteryCriticalCell / 100.0);
+        ui::EndCard();
+    }};
+    auto checklistCard{[&] {
+        ui::BeginCard("settings checklist", ICON_LIST_CHECK, "Pre-flight checklist");
+        ui::Checkbox("Needed before the first arm on each battery", &settings.checklistRequired);
+        ui::Hint("While connected, arming waits until the checklist is done or skipped. After the first arm, arming works freely until the battery is changed, so a disarm in the air can always be undone.");
+        ui::EndCard();
+    }};
+    auto recordingCard{[&] {
+        ui::BeginCard("settings recording", ICON_FILM, "Video recording");
+        ui::Checkbox("Record the FPV video while armed", &settings.autoRecord);
+        ui::Hint("Saved in %s", videoFolder.string().c_str());
+        if (ImGui::Button(ICON_FOLDER_OPEN "  Open folder"))
+            SDL_OpenURL(FileUrl(videoFolder).c_str());
+        ui::EndCard();
+    }};
+
+    ImGui::BeginChild("flight settings left", ImVec2(columnWidth, 0), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoBackground);
+    launchCard();
+    timerCard();
+    alertsCard();
+    if (!twoColumns) {
+        batteryCard();
+        checklistCard();
+        recordingCard();
+    }
+    ImGui::EndChild();
+    if (twoColumns) {
+        ImGui::SameLine(0, gutter);
+        ImGui::BeginChild("flight settings right", ImVec2(columnWidth, 0), ImGuiChildFlags_AutoResizeY, ImGuiWindowFlags_NoBackground);
+        batteryCard();
+        checklistCard();
+        recordingCard();
+        ImGui::EndChild();
+    }
+    ImGui::EndChild();
+    ImGui::End();
+}
+
+/**
+ * @brief The banner across the top of the FPV view: the launch countdown, a refused arm, a critical warning, or a short
+ * note such as a trim change.
+ */
+static void DrawFpvBanner(const Controls& controls, const HelperState& state, const alerts::Monitor& alertMonitor, int checklistRemaining, const ImGuiViewport* viewport, ImGuiWindowFlags flags) {
+    using namespace ui::color;
+    const auto now{std::chrono::steady_clock::now()};
+    const LaunchAssist& launch{controls.Launch()};
+    std::string headline, detail;
+    ImVec4 tone{Text};
+    if (launch.GetPhase() == LaunchAssist::Phase::Countdown) {
+        headline = fmt::format(ICON_ROCKET "  LAUNCH IN {}", launch.CountValue());
+        detail = "Hold the plane ready to throw";
+        tone = Amber;
+    } else if (launch.GetPhase() == LaunchAssist::Phase::SpinUp || launch.GetPhase() == LaunchAssist::Phase::Hold) {
+        headline = fmt::format(ICON_ROCKET "  THROW!  {}%", static_cast<int>(std::lround(launch.LaunchThrottle() * 100.0f)));
+        const std::string& throttleKey{Key(mapping::Function::Throttle)};
+        detail = fmt::format("Pull {} past it to take over  ·  {} to stop", throttleKey.empty() ? "the throttle" : throttleKey, Key(mapping::Function::HandLaunch).empty() ? "disarm" : Key(mapping::Function::HandLaunch));
+        tone = Red;
+    } else if (now < state.refusedUntil) {
+        headline = ICON_LOCK "  CHECKLIST FIRST";
+        detail = fmt::format("{} left on the pre-flight checklist: finish or skip it on the main screen", checklistRemaining);
+        tone = Red;
+    } else if (alertMonitor.BatteryCritical()) {
+        headline = ICON_BATTERY_QUARTER "  BATTERY CRITICAL: LAND NOW";
+        tone = Red;
+    } else if (alertMonitor.SignalLost()) {
+        headline = ICON_WARNING "  SIGNAL LOST";
+        detail = "Turn back toward yourself";
+        tone = Red;
+    } else if (now < state.toastUntil) {
+        headline = state.toast;
+        tone = Amber;
+    } else {
+        return;
+    }
+    const float margin{16 * ui::Scale()};
+    ImGui::SetNextWindowPos(ImVec2(viewport->WorkPos.x + viewport->WorkSize.x / 2, viewport->WorkPos.y + margin), ImGuiCond_Always, ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowBgAlpha(0.7f);
+    if (ImGui::Begin("FPV Banner", nullptr, flags | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoInputs)) {
+        ImGui::PushFont(ui::fonts.hud);
+        const float width{ImGui::CalcTextSize(headline.c_str()).x};
+        ImGui::PopFont();
+        const float detailWidth{detail.empty() ? 0.0f : ImGui::CalcTextSize(detail.c_str()).x};
+        const float total{std::max(width, detailWidth)};
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (total - width) / 2);
+        ImGui::PushFont(ui::fonts.hud);
+        ImGui::TextColored(tone, "%s", headline.c_str());
+        ImGui::PopFont();
+        if (!detail.empty()) {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (total - detailWidth) / 2);
+            ImGui::TextColored(Text, "%s", detail.c_str());
+        }
+    }
+    ImGui::End();
+}
+
 static int RunDeckTX(int argv, char** args) {
     /* SDL */
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -2767,6 +3563,31 @@ static int RunDeckTX(int argv, char** args) {
     bool sensitivityView{}; //!< The stick sensitivity settings are open.
     MiniMapState miniMap;
     MapState mapState;
+
+    // The flying helpers: sound and rumble, alerts, the checklist, the flight log and video recording.
+    audio::Player player;
+    RumbleSequencer rumble;
+    alerts::Monitor alertMonitor;
+    BatteryMonitor battery;
+    checklist::Checklist preflight;
+    HelperState helpers;
+    const std::filesystem::path dataFolder{trackerSavePath.empty() ? std::filesystem::path{"."} : trackerSavePath.parent_path()};
+    FlightLog flightLog{dataFolder};
+    const std::filesystem::path videoFolder{video::Recorder::DefaultFolder(dataFolder / "videos")};
+    video::Recorder recorder;
+    video.recorder = &recorder;
+    bool flightSettingsView{}; //!< The flight settings are open.
+    bool videoDevicePresent{}; //!< A video receiver is plugged in, checked once a second.
+    auto lastVideoDeviceCheck{std::chrono::steady_clock::now() - std::chrono::seconds{10}};
+    bool autoRecordTried{}; //!< Automatic recording was tried for this arm (so a failure isn't repeated every frame).
+    auto give{[&](const alerts::Feedback& feedback) {
+        if (feedback.voice && settings.voice)
+            player.Say(*feedback.voice, feedback.urgent);
+        if (feedback.tone != alerts::Tone::None && settings.beeps)
+            player.Play(feedback.tone);
+        if (feedback.rumble != alerts::Rumble::None && settings.rumble)
+            rumble.Play(feedback.rumble);
+    }};
     if (settings.mapLatitude != 0.0 || settings.mapLongitude != 0.0)
         mapState.zoom = settings.mapZoom; // Otherwise it opens on the whole country, ready to find the field.
 
@@ -2792,14 +3613,229 @@ static int RunDeckTX(int argv, char** args) {
                 video.OnDeviceDenied(event.cdevice.which);
         }
 
+        const auto now{std::chrono::steady_clock::now()};
+        player.SetVolume(settings.volume);
+
+        // A TX module that stops answering (unplugged, or its power cut) ends the link.
+        if (manager && manager->requestStop) {
+            manager.reset();
+            controls.ResetToggles();
+            tracker.ForgetSignal();
+            give({audio::Voice::TransmitterLost, alerts::Tone::None, alerts::Rumble::Critical, true});
+        }
+
+        // Telemetry from the plane.
+        std::optional<ElrsManager::HudData> hud;
+        if (manager)
+            hud = manager->GetHudData();
+        const std::optional<int> linkQuality{hud && hud->linkQuality ? std::optional<int>{*hud->linkQuality} : std::nullopt};
+        if (battery.Update(hud ? hud->batteryVoltage : std::nullopt, now) && battery.Cells() >= 1 && battery.Cells() <= 6)
+            give({static_cast<audio::Voice>(static_cast<int>(audio::Voice::Cells1) + battery.Cells() - 1)});
+        if (now - lastVideoDeviceCheck > std::chrono::seconds{1}) {
+            lastVideoDeviceCheck = now;
+            videoDevicePresent = video.IsOpen() || !video.ListDevices().empty();
+        }
+
+        // A new battery (the link gone for a while, then back while disarmed) starts the checklist over.
+        if (linkQuality && *linkQuality > 0) {
+            if (helpers.hadLink && helpers.linkDownSince && now - *helpers.linkDownSince > std::chrono::seconds{5} && !controls.Armed()) {
+                preflight.Reset();
+                helpers.checklistShown = false;
+            }
+            helpers.hadLink = true;
+            helpers.linkDownSince.reset();
+        } else if (manager && !helpers.linkDownSince) {
+            helpers.linkDownSince = now;
+        }
+        helpers.rows = preflight.Rows({
+            .controller = controls.HasGamepad(),
+            .connected = manager.has_value(),
+            .linkQuality = linkQuality,
+            .batteryKind = battery.GetKind(),
+            .batteryVolts = battery.Voltage(),
+            .cells = battery.Cells(),
+            .videoDevice = videoDevicePresent,
+            .videoRecent = video.HasRecentVideo(),
+        });
+
         // The controls are read and sent every frame, whatever is on screen.
         // While a button is being assigned, presses don't do anything else.
         if (!mappingView)
             mappingScreen.listener.Stop(), mappingScreen.waitForRelease = false;
         controls.SuppressFunctions(mappingScreen.Busy());
-        controls.Update(settings.sensitivity, settings.mapping);
+        controls.BlockArming(!preflight.ArmAllowed(settings.checklistRequired, manager.has_value(), helpers.rows));
+        controls.SetHelpersActive(manager.has_value() || fpvView);
+        controls.Update(settings.sensitivity, settings.mapping, settings.trims, settings.launchThrottle, settings.launchCountdown);
         if (manager)
             manager->SetChannels(controls.Channels());
+
+        // What the controls did: trims, the launch, a refused arm, the record button.
+        bool toggleRecording{};
+        for (const Controls::Event& event : controls.TakeEvents()) {
+            using Type = Controls::Event::Type;
+            using alerts::Tone, alerts::Rumble;
+            if (event.type == Type::Trim) {
+                const Tone tone{event.trimAtEnd ? Tone::TrimEnd : event.trim == 0 ? Tone::TrimCenter : event.direction > 0 ? Tone::TrimUp : Tone::TrimDown};
+                give({std::nullopt, tone, event.trim == 0 ? Rumble::DoubleTick : Rumble::Tick});
+                constexpr std::array<const char*, 3> Names{"Roll", "Pitch", "Rudder"};
+                helpers.toast = fmt::format("{} trim: {}{}", Names[static_cast<size_t>(event.axis)], TrimText(event.axis, event.trim), event.trimAtEnd ? " (the end)" : "");
+                helpers.toastUntil = now + std::chrono::milliseconds{1500};
+            } else if (event.type == Type::Launch) {
+                switch (event.launchEvent) {
+                    case LaunchAssist::Event::NeedsArm:
+                        give({audio::Voice::ArmFirst, Tone::Refused, Rumble::DoubleTick});
+                        break;
+                    case LaunchAssist::Event::Count: {
+                        std::optional<audio::Voice> number;
+                        if (event.count >= 1 && event.count <= 3)
+                            number = event.count == 3 ? audio::Voice::CountThree : event.count == 2 ? audio::Voice::CountTwo : audio::Voice::CountOne;
+                        give({number, Tone::Count, Rumble::Tick, true});
+                        break;
+                    }
+                    case LaunchAssist::Event::Go:
+                        give({audio::Voice::Launch, Tone::Go, Rumble::Go, true});
+                        break;
+                    case LaunchAssist::Event::Cancelled:
+                        give({audio::Voice::LaunchCancelled, Tone::None, Rumble::DoubleTick, true});
+                        break;
+                    case LaunchAssist::Event::HandedOver:
+                        give({audio::Voice::YourThrottle, Tone::None, Rumble::DoubleTick});
+                        break;
+                    case LaunchAssist::Event::Stopped:
+                        break; // "Disarmed" says it.
+                }
+            } else if (event.type == Type::ArmRefused) {
+                give({audio::Voice::ChecklistFirst, Tone::Refused, Rumble::Warning});
+                helpers.refusedUntil = now + std::chrono::seconds{4};
+            } else if (event.type == Type::RecordPressed) {
+                toggleRecording = true;
+            }
+        }
+        if (controls.Armed() != helpers.wasArmed) {
+            helpers.wasArmed = controls.Armed();
+            give({helpers.wasArmed ? audio::Voice::Armed : audio::Voice::Disarmed, alerts::Tone::None, helpers.wasArmed ? alerts::Rumble::Arm : alerts::Rumble::Disarm});
+            if (helpers.wasArmed) {
+                preflight.MarkArmed();
+                helpers.disarmedAt.reset();
+            } else {
+                helpers.disarmedAt = now;
+                autoRecordTried = false;
+            }
+        }
+        if (controls.LowRates() != helpers.wasLowRates) {
+            helpers.wasLowRates = controls.LowRates();
+            give({helpers.wasLowRates ? audio::Voice::LowRates : audio::Voice::HighRates, alerts::Tone::None, alerts::Rumble::Tick});
+        }
+
+        // Warnings: battery, signal, video, controller.
+        const alerts::Inputs alertInputs{
+            .connected = manager.has_value(),
+            .armed = controls.Armed(),
+            .controller = controls.HasGamepad(),
+            .linkQuality = linkQuality,
+            .batteryKind = battery.GetKind(),
+            .perCell = battery.PerCell(),
+            .videoExpected = fpvView || recorder.Recording(),
+            .videoRecent = video.HasRecentVideo(),
+        };
+        for (const alerts::Feedback& feedback : alertMonitor.Update(alertInputs, {.battery = true, .lowPerCell = settings.batteryLowCell / 100.0f, .criticalPerCell = settings.batteryCriticalCell / 100.0f}, now))
+            give(feedback);
+
+        // The flight timer and log.
+        {
+            FlightLog::Sample sample;
+            sample.armed = controls.Armed();
+            sample.throttle = controls.Throttle();
+            if (const auto& channels{controls.Channels()}) {
+                auto centered{[&](int channel) { return (static_cast<float>(channels->get(channel)) - Controls::CrsfChannelMid) / (Controls::CrsfChannelDiff / 2.0f); }};
+                sample.roll = centered(0);
+                sample.pitch = centered(1);
+                sample.yaw = centered(3);
+            }
+            sample.linkQuality = linkQuality;
+            if (hud) {
+                sample.rssiDbm = hud->rssiDbm;
+                sample.batteryVolts = hud->batteryVoltage;
+            }
+            if (tracker.HasLiveFix()) {
+                const nav::GpsFix& fix{*tracker.LastFix()};
+                sample.latitude = fix.position.latitude;
+                sample.longitude = fix.position.longitude;
+                sample.altitude = fix.altitude;
+                sample.speedKmh = fix.groundSpeedKmh;
+                sample.satellites = fix.satellites;
+            }
+            sample.lowRates = controls.LowRates();
+            sample.launching = controls.Launch().Active();
+            sample.videoOk = video.HasRecentVideo();
+            sample.recording = recorder.Recording();
+            flightLog.Update(sample, now);
+        }
+        if (flightLog.InFlight() && !helpers.wasInFlight) {
+            helpers.lastMinuteSaid = 0;
+            helpers.saidOneLeft = false;
+            helpers.lastLandCall.reset();
+        }
+        helpers.wasInFlight = flightLog.InFlight();
+        if (flightLog.Counting()) {
+            const double seconds{flightLog.ArmedSeconds()};
+            const int limit{settings.flightMinutes * 60};
+            const int minute{static_cast<int>(seconds / 60.0)};
+            if (minute > helpers.lastMinuteSaid) {
+                helpers.lastMinuteSaid = minute;
+                const bool aboutTheLimit{limit > 0 && (minute * 60 == limit - 60 || minute * 60 >= limit)}; // Said differently below.
+                if (settings.minuteCallouts && !aboutTheLimit && minute >= 1 && minute <= 20)
+                    give({static_cast<audio::Voice>(static_cast<int>(audio::Voice::Minutes1) + minute - 1)});
+            }
+            if (limit >= 120 && seconds >= limit - 60 && !helpers.saidOneLeft) {
+                helpers.saidOneLeft = true;
+                give({audio::Voice::OneMinuteLeft, alerts::Tone::None, alerts::Rumble::Warning});
+            }
+            if (limit > 0 && seconds >= limit && (!helpers.lastLandCall || now - *helpers.lastLandCall >= std::chrono::seconds{30})) {
+                helpers.lastLandCall = now;
+                give({audio::Voice::TimeToLand, alerts::Tone::None, alerts::Rumble::Warning, true});
+            }
+        }
+
+        // Video recording: by hand, or automatically while armed (until a few seconds after disarming).
+        auto startRecording{[&](bool manual) {
+            if (recorder.Start(videoFolder)) {
+                helpers.manualRecording = manual;
+                helpers.autoRecording = !manual;
+                if (manual)
+                    give({audio::Voice::Recording, alerts::Tone::None, alerts::Rumble::Tick});
+            } else {
+                give({audio::Voice::RecordingFailed, alerts::Tone::Refused, alerts::Rumble::DoubleTick});
+            }
+        }};
+        if (toggleRecording) {
+            if (recorder.Recording()) {
+                recorder.Stop();
+                helpers.manualRecording = helpers.autoRecording = false;
+                give({audio::Voice::RecordingStopped, alerts::Tone::None, alerts::Rumble::DoubleTick});
+            } else {
+                startRecording(true);
+            }
+        }
+        if (settings.autoRecord && controls.Armed() && manager && videoDevicePresent && !recorder.Recording() && !autoRecordTried) {
+            autoRecordTried = true;
+            startRecording(false);
+        }
+        if (helpers.autoRecording && !controls.Armed() && helpers.disarmedAt && now - *helpers.disarmedAt > std::chrono::seconds{5}) {
+            recorder.Stop();
+            helpers.autoRecording = false;
+        }
+        if ((helpers.manualRecording || helpers.autoRecording) && !recorder.Recording()) {
+            if (!recorder.GetStatus().error.empty())
+                give({audio::Voice::RecordingFailed, alerts::Tone::Refused, alerts::Rumble::Warning});
+            helpers.manualRecording = helpers.autoRecording = false;
+        }
+        const video::Recorder::Status recordingStatus{recorder.GetStatus()};
+        if (recordingStatus.recording && !recordingStatus.file.empty())
+            flightLog.SetVideoFile(recordingStatus.file.filename().string());
+
+        if (auto pulse{rumble.Next(now)})
+            controls.Rumble(pulse->low, pulse->high, pulse->milliseconds);
 
         // Updates install only while disconnected, and restart straight away if still disconnected when done.
         if (installRequested) {
@@ -2817,10 +3853,7 @@ static int RunDeckTX(int argv, char** args) {
         else
             restartForUpdate = false;
 
-        // Telemetry from the plane, tracked every frame so home and the last known location stay current.
-        std::optional<ElrsManager::HudData> hud;
-        if (manager)
-            hud = manager->GetHudData();
+        // GPS from the plane, tracked every frame so home and the last known location stay current.
         std::optional<nav::GpsFix> gpsReport;
         if (hud && hud->gps)
             gpsReport = nav::GpsFix{
@@ -2867,11 +3900,11 @@ static int RunDeckTX(int argv, char** args) {
         if (controls.TakeFpvTogglePress()) {
             fpvView = !fpvView;
             if (fpvView)
-                mapView = false, sensitivityView = false, mappingView = false;
+                mapView = false, sensitivityView = false, mappingView = false, flightSettingsView = false;
         }
         if (controls.TakeMapTogglePress()) {
-            if ((sensitivityView || mappingView) && !fpvView && !mapView) {
-                sensitivityView = mappingView = false; // The map button is "back" on the settings screens.
+            if ((sensitivityView || mappingView || flightSettingsView) && !fpvView && !mapView) {
+                sensitivityView = mappingView = flightSettingsView = false; // The map button is "back" on the settings screens.
             } else {
                 mapView = !mapView;
                 if (mapView)
@@ -2880,13 +3913,13 @@ static int RunDeckTX(int argv, char** args) {
         }
         if (controls.TakeOverlayTogglePress() && fpvView)
             showControlsOverlay = !showControlsOverlay;
-        if (fpvView)
+        if (fpvView || recorder.Recording() || (settings.autoRecord && controls.Armed()))
             video.OpenAnyIfNeeded();
         video.Update();
 
         // While a link is live, the gamepad flies the plane only: it can't move UI focus or press buttons such as
-        // Disconnect by accident. The touchscreen still works for the UI.
-        if (manager || mappingScreen.Busy())
+        // Disconnect by accident. The touchscreen still works for the UI. In the FPV view the D-pad trims instead.
+        if (manager || mappingScreen.Busy() || fpvView)
             io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableGamepad;
         else
             io.ConfigFlags |= ImGuiConfigFlags_NavEnableGamepad;
@@ -2901,7 +3934,8 @@ static int RunDeckTX(int argv, char** args) {
         if (fpvView) {
             /* FPV view: the video fills the screen, with see-through status panels in the corners. */
             const float margin{16 * uiScale};
-            DrawStatusPanel(controls, hud, viewport, OverlayFlags);
+            DrawStatusPanel(controls, hud, flightLog, settings.flightMinutes, recorder.Recording(), alertMonitor, viewport, OverlayFlags);
+            DrawFpvBanner(controls, helpers, alertMonitor, checklist::Checklist::Remaining(helpers.rows), viewport, OverlayFlags);
             if (settings.showInstruments)
                 ui::DrawFlightInstruments(viewport, instruments);
 
@@ -2949,6 +3983,10 @@ static int RunDeckTX(int argv, char** args) {
                 if (ImGui::Button(label(settings.showMiniMap, ICON_LOCATION_DOT, "Mini map", "Mini map", "mini map").c_str()))
                     settings.showMiniMap = !settings.showMiniMap;
                 ImGui::SameLine();
+                if (recorder.Recording() ? ui::DangerButton((WithKey(ICON_SQUARE "  Stop", mapping::Function::Record) + "###rec").c_str())
+                                         : ImGui::Button((WithKey(ICON_CIRCLE_DOT "  Rec", mapping::Function::Record) + "###rec").c_str()))
+                    toggleRecording = true;
+                ImGui::SameLine();
                 if (ImGui::Button((WithKey(ICON_MAP "  Map", mapping::Function::Map) + "###map").c_str()))
                     fpvView = false, mapView = true;
                 ImGui::SameLine();
@@ -2959,7 +3997,7 @@ static int RunDeckTX(int argv, char** args) {
         } else if (mapView) {
             bool closeMap{};
             DrawMapView(mapState, *tiles, settings, tracker, planeHeading, viewport, OverlayFlags, closeMap);
-            DrawStatusPanel(controls, hud, viewport, OverlayFlags);
+            DrawStatusPanel(controls, hud, flightLog, settings.flightMinutes, recorder.Recording(), alertMonitor, viewport, OverlayFlags);
             DrawFpvNavigation(tracker, flightMode, viewport, OverlayFlags);
             if (closeMap)
                 mapView = false;
@@ -2968,6 +4006,11 @@ static int RunDeckTX(int argv, char** args) {
             DrawSensitivityView(settings.sensitivity, settings.mapping, controls, viewport, closeSensitivity);
             if (closeSensitivity)
                 sensitivityView = false;
+        } else if (flightSettingsView) {
+            bool closeSettings{};
+            DrawFlightSettingsView(settings, controls, player, rumble, battery, videoFolder, viewport, closeSettings);
+            if (closeSettings)
+                flightSettingsView = false;
         } else if (mappingView) {
             bool closeMapping{};
             DrawMappingView(settings.mapping, mappingScreen, controls, viewport, closeMapping);
@@ -3018,6 +4061,14 @@ static int RunDeckTX(int argv, char** args) {
                     ImGui::SameLine(0, 8 * uiScale);
                     ui::Pill(mode.name.c_str(), FlightModeColor(mode.kind), mode.kind == nav::ModeKind::Danger);
                 }
+                if (flightLog.InFlight()) {
+                    ImGui::SameLine(0, 8 * uiScale);
+                    ui::Pill(fmt::format(ICON_STOPWATCH "  {}", FormatDuration(flightLog.ArmedSeconds())).c_str(), Text);
+                }
+                if (recorder.Recording()) {
+                    ImGui::SameLine(0, 8 * uiScale);
+                    ui::Pill(ICON_CIRCLE_DOT "  REC", Red, true);
+                }
 
                 // Right side: version, FPV and Exit.
                 const std::string versionText{UpdateSummary(updater)};
@@ -3029,15 +4080,19 @@ static int RunDeckTX(int argv, char** args) {
                 ImGui::PopFont();
                 const float versionWidth{ImGui::CalcTextSize(versionText.c_str()).x + 16 * uiScale};
                 const float rightStart{ImGui::GetWindowContentRegionMax().x - fpvWidth - exitWidth - versionWidth};
-                if (rightStart > ImGui::GetCursorPosX() + 40 * uiScale) {
+                ImGui::SameLine(0, 8 * uiScale);
+                const float pillsEnd{ImGui::GetCursorPosX()}; // Where the status pills stop.
+                if (rightStart > pillsEnd + 16 * uiScale) {
                     ImGui::SameLine(rightStart);
                     ImGui::AlignTextToFramePadding();
                     const auto updateState{updater.GetStatus().state};
                     const bool updateWaiting{updateState == update::Updater::State::Available || updateState == update::Updater::State::Installed};
                     ImGui::TextColored(updateWaiting ? Accent : TextDim, "%s", versionText.c_str());
                     ImGui::SameLine();
+                } else if (rightStart + versionWidth > pillsEnd) {
+                    ImGui::SameLine(rightStart + versionWidth); // No room for the version: just the buttons.
                 } else {
-                    ImGui::SameLine();
+                    ImGui::NewLine(); // Too many pills: the buttons go underneath.
                 }
                 if (ui::PrimaryButton(mapLabel.c_str()))
                     mapView = true;
@@ -3074,6 +4129,7 @@ static int RunDeckTX(int argv, char** args) {
                         manager.reset();
                         controls.ResetToggles();
                         tracker.ForgetSignal();
+                        flightLog.Finish(); // Landed and packing up: the flight goes in the logbook now.
                     }
                     if (manager && ImGui::TreeNodeEx(ICON_SLIDERS "  Module settings and link details", ImGuiTreeNodeFlags_SpanAvailWidth | ImGuiTreeNodeFlags_NoTreePushOnOpen))
                         manager->Draw();
@@ -3113,6 +4169,10 @@ static int RunDeckTX(int argv, char** args) {
                             try {
                                 controls.ResetToggles(); // Always start a live link with the throttle disarmed.
                                 manager.emplace(selectedPort->devicePath, baudRate);
+                                preflight.Reset();
+                                helpers.checklistShown = false;
+                                helpers.hadLink = false;
+                                helpers.linkDownSince.reset();
                                 error.clear();
                             } catch (std::exception& e) {
                                 error = e.what();
@@ -3179,16 +4239,20 @@ static int RunDeckTX(int argv, char** args) {
             const float leftWidth{twoColumns ? std::floor((available.x - gutter) * 0.56f) : available.x};
             ImGui::BeginChild("left column", ImVec2(leftWidth, available.y), ImGuiChildFlags_None, ImGuiWindowFlags_NoBackground);
             DrawUpdateCard(updater, manager.has_value(), installRequested, restartForUpdate);
-            controls.DrawUi(settings.sensitivity, settings.mapping, sensitivityView, mappingView);
+            controls.DrawUi(settings.sensitivity, settings.mapping, settings.trims, sensitivityView, mappingView);
+            DrawFlightCard(settings, controls, flightLog, battery, manager.has_value(), flightSettingsView);
             // When the plane may need finding (GPS lost, or a location saved before), its location comes first.
             const bool gpsFirst{tracker.GetLastKnown() && !tracker.HasLiveFix()};
+            auto drawFlightLogCard{[&] { DrawFlightLogCard(flightLog, recordingStatus, videoFolder, videoDevicePresent || recorder.Recording(), toggleRecording); }};
             if (!twoColumns) {
                 if (gpsFirst)
                     DrawPlaneGps(tracker, flightMode, manager.has_value(), showQrCode);
                 drawTransmitterCard();
+                DrawChecklistCard(preflight, helpers, settings, manager.has_value());
                 if (!gpsFirst)
                     DrawPlaneGps(tracker, flightMode, manager.has_value(), showQrCode);
                 drawVideoCard();
+                drawFlightLogCard();
                 DrawMapCard(*tiles, mapView);
             }
             ImGui::EndChild();
@@ -3198,9 +4262,11 @@ static int RunDeckTX(int argv, char** args) {
                 if (gpsFirst)
                     DrawPlaneGps(tracker, flightMode, manager.has_value(), showQrCode);
                 drawTransmitterCard();
+                DrawChecklistCard(preflight, helpers, settings, manager.has_value());
                 if (!gpsFirst)
                     DrawPlaneGps(tracker, flightMode, manager.has_value(), showQrCode);
                 drawVideoCard();
+                drawFlightLogCard();
                 DrawMapCard(*tiles, mapView);
                 ImGui::EndChild();
             }
@@ -3218,6 +4284,9 @@ static int RunDeckTX(int argv, char** args) {
     }
 
     manager.reset();
+    flightLog.Finish();
+    recorder.Stop();
+    video.recorder = nullptr;
     tracker.Save();
     settings.Save(settingsPath);
     tiles.reset(); // Its textures belong to the renderer, which goes with the window.

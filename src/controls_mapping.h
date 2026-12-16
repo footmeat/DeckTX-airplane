@@ -1,7 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Which controller button or stick does what: the flight controls (roll, pitch, yaw, throttle), the switches sent to
- * the plane (arm, Aux 2-4, low rates) and the app's own buttons (FPV view, controls overlay, map). Every one can be
- * changed; one button or stick does one thing.
+ * the plane (arm, Aux 2-4, low rates), the app's own buttons (FPV view, controls overlay, map) and the flying helpers
+ * (trims, hand launch, recording). Every one can be changed; one button or stick does one thing.
  */
 #pragma once
 
@@ -28,6 +28,14 @@ enum class Function : int {
     FpvView,
     ControlsOverlay,
     Map,
+    TrimRollLeft,
+    TrimRollRight,
+    TrimNoseUp,
+    TrimNoseDown,
+    TrimRudderLeft,
+    TrimRudderRight,
+    HandLaunch,
+    Record,
     Count,
 };
 inline constexpr int FunctionCount{static_cast<int>(Function::Count)};
@@ -86,6 +94,14 @@ inline constexpr std::array<FunctionInfo, FunctionCount> Functions{{
     {"FpvView", "FPV view", Kind::Action, Binding::Button(SDL_GAMEPAD_BUTTON_NORTH), "Press a button"},
     {"ControlsOverlay", "Controls on video", Kind::Action, Binding::Button(SDL_GAMEPAD_BUTTON_WEST), "Press a button"},
     {"Map", "Map", Kind::Action, Binding::Button(SDL_GAMEPAD_BUTTON_EAST), "Press a button"},
+    {"TrimRollLeft", "Trim roll left", Kind::Action, Binding::Button(SDL_GAMEPAD_BUTTON_DPAD_LEFT), "Press a button"},
+    {"TrimRollRight", "Trim roll right", Kind::Action, Binding::Button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT), "Press a button"},
+    {"TrimNoseUp", "Trim nose up", Kind::Action, Binding::Button(SDL_GAMEPAD_BUTTON_DPAD_DOWN), "Press a button"},
+    {"TrimNoseDown", "Trim nose down", Kind::Action, Binding::Button(SDL_GAMEPAD_BUTTON_DPAD_UP), "Press a button"},
+    {"TrimRudderLeft", "Trim rudder left", Kind::Action, {}, "Press a button"},
+    {"TrimRudderRight", "Trim rudder right", Kind::Action, {}, "Press a button"},
+    {"HandLaunch", "Hand launch", Kind::Action, Binding::Button(SDL_GAMEPAD_BUTTON_SOUTH), "Press a button"},
+    {"Record", "Record video", Kind::Action, {}, "Press a button"},
 }};
 
 inline const FunctionInfo& Info(Function function) {

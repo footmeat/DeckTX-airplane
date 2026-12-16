@@ -21,7 +21,7 @@ target_include_directories(DeckTX PRIVATE src)
 
 # Airplane build version and where it looks for updates. DECKTX_UPDATE_REPO is the GitHub "owner/repository" whose
 # "updates" branch holds update.txt; leave it empty for a build that doesn't update itself.
-set(DECKTX_AIRPLANE_VERSION 14 CACHE STRING "Airplane build version number")
+set(DECKTX_AIRPLANE_VERSION 15 CACHE STRING "Airplane build version number")
 set(DECKTX_UPDATE_REPO "footmeat/DeckTX-airplane" CACHE STRING "GitHub owner/repository that publishes updates (empty: no updates)")
 if(DECKTX_UPDATE_REPO)
     set(DECKTX_UPDATE_URL "https://raw.githubusercontent.com/${DECKTX_UPDATE_REPO}/updates/update.txt")
@@ -29,6 +29,8 @@ else()
     set(DECKTX_UPDATE_URL "")
 endif()
 target_sources(DeckTX PRIVATE src/update/updater.cpp src/ui/theme.cpp src/ui/font_data.cpp src/ui/instruments.cpp src/map/tiles.cpp)
+# Flying helpers: sound, the flight log, and video recording (minih264 and minimp4 are C).
+target_sources(DeckTX PRIVATE src/audio/player.cpp src/audio/voice_clips.cpp src/flight_log.cpp src/video/recorder.cpp src/video/h264_encoder.c src/video/mp4_writer.c)
 target_compile_definitions(DeckTX PRIVATE DECKTX_AIRPLANE_VERSION=${DECKTX_AIRPLANE_VERSION} DECKTX_UPDATE_URL="${DECKTX_UPDATE_URL}")
 
 set_property(TARGET DeckTX PROPERTY CXX_STANDARD 23)

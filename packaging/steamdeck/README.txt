@@ -1,4 +1,4 @@
-DeckTX - airplane throttle build, version 14
+DeckTX - airplane throttle build, version 15
 ============================================
 
 This is DeckTX by Mark Collins (PixelyIon), based on its release v6 (commit efa02a6),
@@ -86,6 +86,68 @@ Controls (Mode 2, the usual buttons; see Control mapping to change them)
   X                       -> controls overlay on/off in the FPV view (not sent to the plane)
   B                       -> map on/off (not sent to the plane)
   L3 (left stick click)   -> low rates on/off (not sent to the plane)
+  D-pad                   -> trims: left/right roll, down nose up, up nose down
+  A                       -> hand launch, when armed (see Flying helpers)
+
+Flying helpers (version 15)
+---------------------------
+  Trims
+    The D-pad trims the plane, like the trim switches on a radio: left and right trim
+    roll, down trims the nose up, up trims it down. Each press is one small step; hold
+    it to keep going. A beep and a tick on the controller confirm each step, and a double beep
+    means it's back in the middle. The D-pad trims while connected, or in the FPV view
+    (in preview mode it moves around the screen instead). The Controls card shows the
+    trims, with arrows to change them by touch and "Center all". They're kept between
+    runs. Rudder trim has no button to start with: give it one in Control mapping.
+    On a first flight, trim until the plane flies straight with the sticks let go.
+
+  Hand launch
+    Throwing a plane takes a hand. Arm with L1, hold the plane, then press A: DeckTX
+    counts "three, two, one", spins the motor up to the launch throttle (75% to start)
+    and holds it there while you throw. Then pull R2 past that throttle to take over
+    ("your throttle"). Press A again to stop at any time, or disarm. The launch
+    throttle and countdown are in Flight settings. Try it with the propeller off first.
+
+  Pre-flight checklist
+    The Pre-flight checklist card checks what DeckTX can see (controller, TX module,
+    receiver link, the plane's battery voltage, the FPV picture) and lists the rest to
+    tick by hand: propeller and parts tight, battery and balance, control surfaces,
+    failsafe, field clear. While connected, arming waits until it's done or you tap
+    "Skip this time" (pressing L1 too early says "checklist first"). After the first arm,
+    arming works freely until the battery is changed, so a disarm in the air can always
+    be undone. The requirement can be turned off in Flight settings.
+
+  Spoken alerts and rumble
+    DeckTX talks through the Deck's speakers (or headphones) and buzzes the controller:
+      - "Armed", "Disarmed", "Low rates", "High rates", and the battery's cell count.
+      - "Battery low" and "Battery critical, land now" (3.5 V and 3.3 V per cell under
+        load to start). This needs the receiver to send the flight battery's voltage:
+        on an ER6, solder its voltage wire (EXT-V) to the ESC's battery wires. Without
+        it the ER6 only reports its own 5 V, and DeckTX says so instead of warning.
+      - "Signal weak" (link quality under 50%), "Signal lost", "Signal restored".
+      - "Video lost" and "Video back", while armed in the FPV view or recording.
+      - "Controller disconnected" (nothing reaches the plane, so it goes to failsafe)
+        and "Transmitter disconnected".
+    Voice, beeps, rumble and volume are in Flight settings, with a Test button.
+
+  Flight timer and log
+    The timer counts while the throttle is armed: in the Flight card, the top bar and
+    the FPV view. It says the flight time every minute, "one minute left", and "time to
+    land" at the limit (6 minutes to start: time a full battery on the ground, and set
+    it a little shorter). A flight ends 30 seconds after disarming. Flights with real
+    throttle go in the Flight log card: when, time in the air, the battery voltage
+    before and at its lowest, and the worst link quality. Each flight's controls and
+    telemetry are also saved ten times a second as a spreadsheet (CSV) file in
+    ~/.local/share/DeckTX/DeckTX/flights.
+
+  Video recording
+    The FPV video is recorded as an MP4 file while armed (and for 5 seconds after), like
+    the recorder in FPV goggles, into ~/Videos/DeckTX. Record by hand with "Rec" in the FPV
+    view or "Record video" in the Flight log card. Recording stops by itself if the disk
+    is nearly full, and a recording cut short by a crash or a flat battery still plays.
+    Automatic recording can be turned off in Flight settings.
+
+  Flight settings: tap "Flight settings" in the Flight card. B or "Done" goes back.
 
 Control mapping and low rates (version 14)
 ------------------------------------------

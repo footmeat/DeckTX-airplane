@@ -3,6 +3,7 @@
  */
 #pragma once
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <utility>
@@ -10,6 +11,7 @@
 
 #include "controls_mapping.h"
 #include "sensitivity.h"
+#include "trims.h"
 
 struct Settings {
     bool showControlsOverlay{true}; //!< Sticks and switches over the FPV video.
@@ -22,6 +24,18 @@ struct Settings {
     double mapLatitude{}, mapLongitude{}; //!< Where the map was last looking, 0,0 when never opened.
     Sensitivity sensitivity; //!< How the sticks and trigger move the controls.
     mapping::ControlMapping mapping; //!< Which button or stick does what.
+    Trims trims; //!< Roll, pitch and yaw trims, in steps.
+    int launchThrottle{75}; //!< The hand-launch helper's throttle, in percent.
+    int launchCountdown{3}; //!< Seconds counted down before the motor spins up, 0-5.
+    bool checklistRequired{true}; //!< While connected, the pre-flight checklist comes before the first arm.
+    bool voice{true}; //!< Spoken alerts.
+    bool beeps{true}; //!< Beeps for trims and the launch countdown.
+    bool rumble{true}; //!< Rumble alerts on the controller.
+    int volume{80}; //!< Sound volume, in percent.
+    int flightMinutes{6}; //!< The flight timer's limit, 0 for none: "one minute left" and "time to land".
+    bool minuteCallouts{true}; //!< Say the flight time every minute.
+    int batteryLowCell{350}, batteryCriticalCell{330}; //!< Battery warnings, in hundredths of a volt per cell.
+    bool autoRecord{true}; //!< Record the FPV video while armed.
 
     bool operator==(const Settings&) const = default;
 
@@ -75,6 +89,36 @@ struct Settings {
                 file >> sensitivity.lowRate;
             else if (key == "lowExpo")
                 file >> sensitivity.lowExpo;
+            else if (key == "trimRoll")
+                file >> trims.roll;
+            else if (key == "trimPitch")
+                file >> trims.pitch;
+            else if (key == "trimYaw")
+                file >> trims.yaw;
+            else if (key == "launchThrottle")
+                file >> launchThrottle;
+            else if (key == "launchCountdown")
+                file >> launchCountdown;
+            else if (key == "checklistRequired")
+                file >> checklistRequired;
+            else if (key == "voice")
+                file >> voice;
+            else if (key == "beeps")
+                file >> beeps;
+            else if (key == "rumble")
+                file >> rumble;
+            else if (key == "volume")
+                file >> volume;
+            else if (key == "flightMinutes")
+                file >> flightMinutes;
+            else if (key == "minuteCallouts")
+                file >> minuteCallouts;
+            else if (key == "batteryLowCell")
+                file >> batteryLowCell;
+            else if (key == "batteryCriticalCell")
+                file >> batteryCriticalCell;
+            else if (key == "autoRecord")
+                file >> autoRecord;
             else if (key.starts_with("bind")) {
                 // bind<Function> <type> <index> <inverted> <hold>
                 int type{}, index{};
@@ -97,6 +141,20 @@ struct Settings {
             mapZoom = 15;
         sensitivity.Clamp();
         mapping.Validate();
+        ClampHelpers();
+    }
+
+    /**
+     * @brief Keeps the flying helpers' settings in range.
+     */
+    void ClampHelpers() {
+        trims.Clamp();
+        launchThrottle = std::clamp(launchThrottle, 30, 100);
+        launchCountdown = std::clamp(launchCountdown, 0, 5);
+        volume = std::clamp(volume, 0, 100);
+        flightMinutes = std::clamp(flightMinutes, 0, 30);
+        batteryLowCell = std::clamp(batteryLowCell, 320, 380);
+        batteryCriticalCell = std::clamp(batteryCriticalCell, 300, batteryLowCell - 5);
     }
 
     void Save(const std::filesystem::path& path) const {
@@ -116,6 +174,11 @@ struct Settings {
                 file << name << "Rate " << axis->rate << "\n" << name << "Expo " << axis->expo << "\n" << name << "Reverse " << axis->reverse << "\n";
             file << "stickDeadzone " << sensitivity.deadzone << "\nthrottleLimit " << sensitivity.throttleLimit << "\nthrottleExpo " << sensitivity.throttleExpo << "\n";
             file << "lowRate " << sensitivity.lowRate << "\nlowExpo " << sensitivity.lowExpo << "\n";
+            file << "trimRoll " << trims.roll << "\ntrimPitch " << trims.pitch << "\ntrimYaw " << trims.yaw << "\n";
+            file << "launchThrottle " << launchThrottle << "\nlaunchCountdown " << launchCountdown << "\nchecklistRequired " << checklistRequired << "\n";
+            file << "voice " << voice << "\nbeeps " << beeps << "\nrumble " << rumble << "\nvolume " << volume << "\n";
+            file << "flightMinutes " << flightMinutes << "\nminuteCallouts " << minuteCallouts << "\n";
+            file << "batteryLowCell " << batteryLowCell << "\nbatteryCriticalCell " << batteryCriticalCell << "\nautoRecord " << autoRecord << "\n";
             for (size_t i{}; i < mapping::Functions.size(); i++)
                 file << "bind" << mapping::Functions[i].key << " " << static_cast<int>(mapping.bindings[i].type) << " " << mapping.bindings[i].index << " " << mapping.bindings[i].inverted << " " << mapping.hold[i] << "\n";
             if (!file)
