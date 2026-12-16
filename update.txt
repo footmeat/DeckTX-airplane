@@ -1,0 +1,10 @@
+DeckTX-airplane update
+version 16
+windows https://raw.githubusercontent.com/footmeat/DeckTX-airplane/updates/DeckTX-v16-a3fce460.exe 6340096 a3fce4603f0f52262795123b5cbf49f00a8b37d91b2242e10a3818e46743e122
+linux https://raw.githubusercontent.com/footmeat/DeckTX-airplane/updates/DeckTX-v16-a8361671 7027456 a8361671711871ce8891ba71d2b470e0888a3af4fa2c34635ac11ed7bfad7967
+notes
+- First-flight setup guide: connect, bind, check each control, test the failsafe, step by step.
+- Steam Deck battery warning: shown in the top bar, spoken and rumbled when low.
+- Hand launch hands the throttle back by itself after a few seconds, and can add up elevator.
+- Scroll any screen by dragging a finger, and flick it.
+- Fixes: no flights logged in preview, a long pause disarms, and no crash when closing.
