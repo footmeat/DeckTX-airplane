@@ -108,6 +108,7 @@ class FlightLog {
         std::ofstream csv;
         std::filesystem::path csvPath;
         Clock::time_point lastRow{};
+        Clock::time_point lastFlush{}; //!< Rows reach the disk every second, so a crash or flat battery loses little.
         Clock::time_point lastUpdate{}; //!< The latest Update(), for the timer.
     };
 

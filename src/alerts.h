@@ -1,10 +1,11 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Warnings while flying: what to say and how to rumble when the battery runs low, the link weakens or drops, the
- * video cuts out or the controller goes away. Each warning waits a moment before it fires, so a brief dip doesn't
+ * video cuts out, the controller goes away or the Steam Deck's own battery runs down. Each warning waits a moment before it fires, so a brief dip doesn't
  * nag, and repeats while the problem lasts. Playing the sounds and rumbles is someone else's job (see feedback.h).
  */
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <optional>
 #include <vector>
@@ -38,6 +39,8 @@ struct Settings {
     bool battery{true};
     float lowPerCell{3.5f}; //!< Under load, so a little lower than a resting pack.
     float criticalPerCell{3.3f};
+    int deckLowPercent{20}; //!< The Steam Deck's (or laptop's) own battery.
+    int deckCriticalPercent{10};
 };
 
 struct Inputs {
@@ -49,6 +52,8 @@ struct Inputs {
     std::optional<float> perCell;
     bool videoExpected{}; //!< The FPV view is showing or video is being recorded.
     bool videoRecent{};
+    std::optional<int> deckPercent; //!< The Steam Deck's (or laptop's) own battery, while it's running on it.
+    bool steamDeck{true}; //!< Say "Deck battery" rather than "Computer battery".
 };
 
 class Monitor {
@@ -57,6 +62,8 @@ class Monitor {
     static constexpr auto LostDelay{1200ms}, WeakDelay{1500ms}, LostRepeat{5s}, WeakRepeat{15s};
     static constexpr auto VideoDelay{1000ms}, VideoRepeat{15s}, ControllerRepeat{4s};
     static constexpr int WeakLinkPercent{50};
+    static constexpr auto DeckCriticalRepeat{60s};
+    static constexpr int DeckRecoverPercent{3}; //!< Back above the warning by this much (charging) before it's forgotten.
 
     std::vector<Feedback> Update(const Inputs& in, const Settings& settings, Clock::time_point now) {
         std::vector<Feedback> out;
@@ -64,6 +71,7 @@ class Monitor {
         CheckSignal(in, now, out);
         CheckBattery(in, settings, now, out);
         CheckVideo(in, now, out);
+        CheckDeck(in, settings, now, out);
         return out;
     }
 
@@ -78,6 +86,12 @@ class Monitor {
     }
     bool SignalWeak() const {
         return signalWeak;
+    }
+    bool DeckLow() const {
+        return deckState != BatteryState::Ok;
+    }
+    bool DeckCritical() const {
+        return deckState == BatteryState::Critical;
     }
 
   private:
@@ -215,6 +229,34 @@ class Monitor {
         }
     }
 
+    /**
+     * The Deck's battery: "low" once, "critical" when it gets there and every minute after while connected. A
+     * battery reading only comes while running on the battery, so plugging in clears it.
+     */
+    void CheckDeck(const Inputs& in, const Settings& settings, Clock::time_point now, std::vector<Feedback>& out) {
+        if (!in.deckPercent) {
+            deckState = BatteryState::Ok;
+            return;
+        }
+        const int percent{*in.deckPercent};
+        const int critical{std::min(settings.deckCriticalPercent, settings.deckLowPercent)};
+        if (percent <= critical) {
+            if (deckState != BatteryState::Critical || (in.connected && now - lastDeckAlert >= DeckCriticalRepeat)) {
+                deckState = BatteryState::Critical;
+                lastDeckAlert = now;
+                out.push_back({in.steamDeck ? audio::Voice::DeckBatteryCritical : audio::Voice::ComputerBatteryCritical, Tone::None, Rumble::Critical, true});
+            }
+        } else if (percent <= settings.deckLowPercent) {
+            if (deckState == BatteryState::Ok) {
+                deckState = BatteryState::Low;
+                lastDeckAlert = now;
+                out.push_back({in.steamDeck ? audio::Voice::DeckBatteryLow : audio::Voice::ComputerBatteryLow, Tone::None, Rumble::Warning});
+            }
+        } else if (percent > settings.deckLowPercent + DeckRecoverPercent) {
+            deckState = BatteryState::Ok;
+        }
+    }
+
     bool sawController{}, controllerGone{};
     Clock::time_point lastControllerAlert{};
 
@@ -225,6 +267,9 @@ class Monitor {
     BatteryState batteryState{BatteryState::Ok};
     std::optional<Clock::time_point> lowSince, criticalSince;
     Clock::time_point lastBatteryAlert{};
+
+    BatteryState deckState{BatteryState::Ok};
+    Clock::time_point lastDeckAlert{};
 
     bool hadVideo{}, videoLost{};
     std::optional<Clock::time_point> videoGoneSince;

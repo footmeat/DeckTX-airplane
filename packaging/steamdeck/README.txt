@@ -1,4 +1,4 @@
-DeckTX - airplane throttle build, version 15
+DeckTX - airplane throttle build, version 16
 ============================================
 
 This is DeckTX by Mark Collins (PixelyIon), based on its release v6 (commit efa02a6),
@@ -88,6 +88,54 @@ Controls (Mode 2, the usual buttons; see Control mapping to change them)
   L3 (left stick click)   -> low rates on/off (not sent to the plane)
   D-pad                   -> trims: left/right roll, down nose up, up nose down
   A                       -> hand launch, when armed (see Flying helpers)
+
+Version 16
+----------
+  First-flight setup guide
+    A step-by-step screen for getting a new plane ready, with live checks: controller,
+    TX module, binding the receiver, which way each control surface moves, a failsafe
+    test, and the motor and battery. Open it from the "First flight?" card on the main
+    screen (it stays until you finish the guide or tap "Not now"), or with "Setup guide"
+    in Flight settings.
+    The failsafe test, with the propeller OFF: arm, run the motor slowly with R2 and
+    press "Start the test". DeckTX stops sending for 5 seconds, like flying out of
+    range. The receiver must stop the motor by itself; the guide shows the link drop and
+    come back. If the motor keeps running, the guide says how to set the receiver's
+    failsafe.
+
+  Steam Deck battery warning
+    The Deck's own charge shows in the top bar (amber when low, red when critical) and
+    in the Flight card with the time left. It says "Deck battery low" at 20%, and "Deck
+    battery critical, land the plane" at 10% and every minute after while connected,
+    with a rumble. Both levels are in Flight settings, under Battery warnings. Plugging
+    in the charger clears them.
+
+  Better hand launch
+    The launch throttle is now held for 5 seconds ("Hold for" in Flight settings, 2
+    to 15). If you haven't taken over with R2 by then, it says "take the throttle" and
+    eases off to wherever R2 is over 3 seconds, so you're never stuck at launch
+    throttle.
+    There's also an optional up elevator ("Up elevator", off to start; 5-10% suits most
+    planes): added from the spin-up, it fades out over a second once you take over.
+
+  Touch scrolling
+    Drag a finger up or down on any screen to scroll it, like on a phone, and flick it
+    to keep it going. A drag that starts on a button doesn't press it, and one that
+    starts on a slider leaves the slider where it was. A plain tap works as before.
+
+  Fixes
+    - Arming and using the throttle in preview mode no longer counts as a flight in the
+      logbook, or sets off the flight-time callouts.
+    - Each flight's spreadsheet (CSV) is saved to disk every second while flying, so a
+      crash or a flat battery doesn't lose the end of it.
+    - If the Deck sleeps or DeckTX stops for more than 10 seconds while armed, it
+      comes back disarmed ("disarmed after a pause") instead of with the motor live.
+    - Stopping a video recording no longer holds up the controls while the file is
+      finished: it's saved in the background.
+    - "Rec" is greyed out when no video receiver is plugged in.
+    - Closing DeckTX no longer crashes on the way out (a sound clean-up bug from
+      version 15).
+    - A flag shared between the TX module's threads is now thread-safe.
 
 Flying helpers (version 15)
 ---------------------------

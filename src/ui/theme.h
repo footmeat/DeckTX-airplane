@@ -77,6 +77,13 @@
 #define ICON_CIRCLE_DOT "\xef\x86\x92"
 #define ICON_SQUARE "\xef\x83\x88"
 #define ICON_BELL "\xef\x83\xb3"
+#define ICON_BATTERY_THREE_QUARTERS "\xef\x89\x81"
+#define ICON_BATTERY_EMPTY "\xef\x89\x84"
+#define ICON_FLAG_CHECKERED "\xef\x84\x9e"
+#define ICON_CHEVRON_LEFT "\xef\x81\x93"
+#define ICON_CHEVRON_RIGHT "\xef\x81\x94"
+#define ICON_FAN "\xef\xa1\xa3"
+#define ICON_CIRCLE_USER "\xef\x8a\xbd"
 
 namespace ui {
 /**

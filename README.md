@@ -10,7 +10,9 @@ This is a fork of [DeckTX](https://github.com/PixelyIon/DeckTX) by Mark Collins,
 - **Flight instruments** on the FPV video: artificial horizon, heading tape, speed and height tapes, climb rate.
 - **Stick sensitivity**: rate, expo and reverse per control, throttle limit and expo, stick dead zone, with presets and live response curves.
 - **Control mapping**: every control on any button or stick (press to assign), Mode 1/Mode 2 layouts, toggle or hold switches, and a low-rates switch.
-- **Flying helpers**: D-pad trims, a hand-launch helper (count down, hold launch throttle, hand back to the trigger), a pre-flight checklist before the first arm, spoken and rumble alerts (battery, signal, video, controller, flight time), a flight timer with a logbook and per-flight CSV telemetry, and FPV video recording to MP4 (H.264).
+- **Flying helpers**: D-pad trims, a hand-launch helper (count down, hold launch throttle for a set time with optional up elevator, then hand back to the trigger), a pre-flight checklist before the first arm, spoken and rumble alerts (battery, signal, video, controller, flight time, and the Steam Deck's own battery), a flight timer with a logbook and per-flight CSV telemetry, and FPV video recording to MP4 (H.264).
+- **First-flight setup guide**: connect, bind, check each control's direction, a failsafe test that cuts the signal for 5 seconds, and the motor and battery, with live checks.
+- **Touch scrolling** on every screen, with flicks, for the Steam Deck's touchscreen.
 - **Windows build** alongside the Steam Deck one.
 - **Self-updating:** the app checks the `updates` branch of this repository and installs new versions with one click (verified by size and SHA-256, never while connected to the TX module).
 

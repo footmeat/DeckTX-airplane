@@ -137,6 +137,10 @@ std::optional<FlightLog::Entry> FlightLog::Update(const Sample& sample, Clock::t
             Optional(sample.batteryVolts, "{:.2f}"), static_cast<int>(sample.lowRates), static_cast<int>(sample.launching), Optional(sample.latitude, "{:.7f}"),
             Optional(sample.longitude, "{:.7f}"), Optional(sample.altitude, "{:.1f}"), Optional(sample.speedKmh, "{:.1f}"), Optional(sample.satellites, "{}"),
             static_cast<int>(sample.videoOk), static_cast<int>(sample.recording));
+        if (now - current.lastFlush >= std::chrono::seconds{1}) {
+            current.lastFlush = now;
+            current.csv.flush();
+        }
     }
 
     if (current.disarmedSince && now - *current.disarmedSince >= EndAfterDisarmed)

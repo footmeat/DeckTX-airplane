@@ -21,6 +21,11 @@ class Player {
   public:
     Player();
     ~Player();
+
+    /**
+     * @brief Closes the sound output. Must happen before SDL_Quit(), which frees the stream itself.
+     */
+    void Shutdown();
     Player(const Player&) = delete;
     Player& operator=(const Player&) = delete;
 

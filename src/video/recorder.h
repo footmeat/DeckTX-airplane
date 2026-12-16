@@ -2,7 +2,8 @@
  * Records the FPV video to an MP4 file (H.264), like the DVR in FPV goggles. Frames are converted on the caller's
  * thread, which is quick, and encoded on a thread of their own so the controls never wait for it. If the encoder
  * falls behind, frames are dropped rather than queued. The file is written in fragments, so a recording cut short by
- * a crash or a flat battery still plays up to that point.
+ * a crash or a flat battery still plays up to that point. Stopping doesn't wait for the file to be finished either:
+ * that happens on the encoder's thread too, so the controls keep going out while a slow card catches up.
  */
 #pragma once
 
@@ -28,6 +29,7 @@ class Recorder {
 
     struct Status {
         bool recording{};
+        bool saving{}; //!< A stopped recording's file is still being finished.
         std::filesystem::path file; //!< The file being written, or the last one.
         double seconds{}; //!< Length of video in it so far.
         uint64_t bytes{};
@@ -48,9 +50,15 @@ class Recorder {
     bool Start(const std::filesystem::path& folder);
 
     /**
-     * @brief Finishes the file. Safe to call when not recording.
+     * @brief Stops recording; the file is finished in the background (see Status::saving). Safe to call when not
+     * recording. Never waits.
      */
     void Stop();
+
+    /**
+     * @brief Waits until a stopped recording's file is finished, for up to a while. For quitting.
+     */
+    void WaitUntilSaved(std::chrono::milliseconds longest);
 
     bool Recording() const {
         return recording;

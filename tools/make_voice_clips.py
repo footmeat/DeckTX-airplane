@@ -139,6 +139,13 @@ PHRASES = [
     ("RecordingFailed", "Recording failed."),
     ("OneMinuteLeft", "One minute left."),
     ("TimeToLand", "Time to land."),
+    ("DeckBatteryLow", "Deck battery low."),
+    ("DeckBatteryCritical", "Deck battery critical. Land the plane."),
+    ("ComputerBatteryLow", "Computer battery low."),
+    ("ComputerBatteryCritical", "Computer battery critical. Land the plane."),
+    ("TakeThrottle", "Take the throttle."),
+    ("FailsafeTest", "Failsafe test. Signal off."),
+    ("PauseDisarmed", "Disarmed after a pause."),
 ] + [(f"Minutes{i + 1}", f"{name} minute{'s' if i else ''}.") for i, name in enumerate(NUMBERS)]
 
 RATE = 22050

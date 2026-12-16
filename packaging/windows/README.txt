@@ -1,16 +1,19 @@
-DeckTX for Windows - airplane build (version 15)
+DeckTX for Windows - airplane build (version 16)
 ================================================
 
-This is the same airplane build of DeckTX you run on the Steam Deck (version 15),
+This is the same airplane build of DeckTX you run on the Steam Deck (version 16),
 ported to Windows 10 and 11 (64-bit). It flies the plane with a game controller
 through your ELRS TX module, and shows FPV video from a USB video receiver or
 capture card.
 
-What's new in version 15
+What's new in version 16
 ------------------------
-  Flying helpers: D-pad trims, a hand-launch helper, a pre-flight checklist, spoken
-  and rumble alerts (battery, signal, video), a flight timer and logbook, and FPV video
-  recording. See "Flying helpers" below.
+  A first-flight setup guide with a failsafe test, a laptop battery warning, a hand
+  launch that hands the throttle back by itself (and can add up elevator), touch
+  scrolling, and fixes. See "Version 16" below.
+  Version 15 added the flying helpers: D-pad trims, a hand-launch helper, a pre-flight
+  checklist, spoken and rumble alerts (battery, signal, video), a flight timer and
+  logbook, and FPV video recording. See "Flying helpers" below.
   Version 14 made every control movable to another button or stick, and added a
   low-rates switch on LS/L3 (left stick click).
   Version 13 added stick sensitivity settings: rate, expo, reverse, throttle limit,
@@ -93,6 +96,55 @@ FPV video
       "Let desktop apps access your camera".
     - Only one app can use a camera at a time. Close the Camera app, Teams, Zoom,
       OBS or Discord.
+
+Version 16
+----------
+  First-flight setup guide
+    A step-by-step screen for getting a new plane ready, with live checks: controller,
+    TX module, binding the receiver, which way each control surface moves, a failsafe
+    test, and the motor and battery. Open it from the "First flight?" card on the main
+    screen (it stays until you finish the guide or tap "Not now"), or with "Setup guide"
+    in Flight settings.
+    The failsafe test, with the propeller OFF: arm, run the motor slowly with R2 and
+    press "Start the test". DeckTX stops sending for 5 seconds, like flying out of
+    range. The receiver must stop the motor by itself; the guide shows the link drop and
+    come back. If the motor keeps running, the guide says how to set the receiver's
+    failsafe.
+
+  Laptop battery warning
+    On a laptop or handheld PC, its own charge shows in the top bar ("PC 64%", amber
+    when low, red when critical) and in the Flight card with the time left. It says
+    "Computer battery low" at 20%, and "Computer battery critical, land the plane" at
+    10% and every minute after while connected, with a rumble. Both levels are in Flight
+    settings, under Battery warnings. Plugging in the charger clears them. On a desktop
+    PC with no battery, nothing shows.
+
+  Better hand launch
+    The launch throttle is now held for 5 seconds ("Hold for" in Flight settings, 2
+    to 15). If you haven't taken over with R2 by then, it says "take the throttle" and
+    eases off to wherever R2 is over 3 seconds, so you're never stuck at launch
+    throttle.
+    There's also an optional up elevator ("Up elevator", off to start; 5-10% suits most
+    planes): added from the spin-up, it fades out over a second once you take over.
+
+  Touch scrolling
+    Drag a finger up or down on any screen to scroll it, like on a phone, and flick it
+    to keep it going. A drag that starts on a button doesn't press it, and one that
+    starts on a slider leaves the slider where it was. A plain tap works as before.
+
+  Fixes
+    - Arming and using the throttle in preview mode no longer counts as a flight in the
+      logbook, or sets off the flight-time callouts.
+    - Each flight's spreadsheet (CSV) is saved to disk every second while flying, so a
+      crash or a flat battery doesn't lose the end of it.
+    - If the PC sleeps or DeckTX stops for more than 10 seconds while armed, it
+      comes back disarmed ("disarmed after a pause") instead of with the motor live.
+    - Stopping a video recording no longer holds up the controls while the file is
+      finished: it's saved in the background.
+    - "Rec" is greyed out when no video receiver is plugged in.
+    - Closing DeckTX no longer crashes on the way out (a sound clean-up bug from
+      version 15).
+    - A flag shared between the TX module's threads is now thread-safe.
 
 Flying helpers (version 15)
 ---------------------------

@@ -33,6 +33,10 @@ Player::Player() {
 }
 
 Player::~Player() {
+    Shutdown();
+}
+
+void Player::Shutdown() {
     if (stream) {
         SDL_DestroyAudioStream(stream); // Stops the callback before the members it uses go.
         stream = nullptr;

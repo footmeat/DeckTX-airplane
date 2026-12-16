@@ -27,6 +27,8 @@ struct Settings {
     Trims trims; //!< Roll, pitch and yaw trims, in steps.
     int launchThrottle{75}; //!< The hand-launch helper's throttle, in percent.
     int launchCountdown{3}; //!< Seconds counted down before the motor spins up, 0-5.
+    int launchHold{5}; //!< Seconds the launch throttle is held from the spin-up before it eases down, 2-15.
+    int launchElevator{}; //!< Up elevator during the launch, in percent of full travel, 0-30.
     bool checklistRequired{true}; //!< While connected, the pre-flight checklist comes before the first arm.
     bool voice{true}; //!< Spoken alerts.
     bool beeps{true}; //!< Beeps for trims and the launch countdown.
@@ -36,6 +38,8 @@ struct Settings {
     bool minuteCallouts{true}; //!< Say the flight time every minute.
     int batteryLowCell{350}, batteryCriticalCell{330}; //!< Battery warnings, in hundredths of a volt per cell.
     bool autoRecord{true}; //!< Record the FPV video while armed.
+    int deckBatteryLow{20}, deckBatteryCritical{10}; //!< Warnings for the Steam Deck's own battery, in percent.
+    bool setupDone{}; //!< The first-flight setup guide was finished (or put away).
 
     bool operator==(const Settings&) const = default;
 
@@ -119,6 +123,16 @@ struct Settings {
                 file >> batteryCriticalCell;
             else if (key == "autoRecord")
                 file >> autoRecord;
+            else if (key == "launchHold")
+                file >> launchHold;
+            else if (key == "launchElevator")
+                file >> launchElevator;
+            else if (key == "deckBatteryLow")
+                file >> deckBatteryLow;
+            else if (key == "deckBatteryCritical")
+                file >> deckBatteryCritical;
+            else if (key == "setupDone")
+                file >> setupDone;
             else if (key.starts_with("bind")) {
                 // bind<Function> <type> <index> <inverted> <hold>
                 int type{}, index{};
@@ -151,6 +165,10 @@ struct Settings {
         trims.Clamp();
         launchThrottle = std::clamp(launchThrottle, 30, 100);
         launchCountdown = std::clamp(launchCountdown, 0, 5);
+        launchHold = std::clamp(launchHold, 2, 15);
+        launchElevator = std::clamp(launchElevator, 0, 30);
+        deckBatteryLow = std::clamp(deckBatteryLow, 10, 50);
+        deckBatteryCritical = std::clamp(deckBatteryCritical, 5, deckBatteryLow - 5);
         volume = std::clamp(volume, 0, 100);
         flightMinutes = std::clamp(flightMinutes, 0, 30);
         batteryLowCell = std::clamp(batteryLowCell, 320, 380);
@@ -179,6 +197,7 @@ struct Settings {
             file << "voice " << voice << "\nbeeps " << beeps << "\nrumble " << rumble << "\nvolume " << volume << "\n";
             file << "flightMinutes " << flightMinutes << "\nminuteCallouts " << minuteCallouts << "\n";
             file << "batteryLowCell " << batteryLowCell << "\nbatteryCriticalCell " << batteryCriticalCell << "\nautoRecord " << autoRecord << "\n";
+            file << "launchHold " << launchHold << "\nlaunchElevator " << launchElevator << "\ndeckBatteryLow " << deckBatteryLow << "\ndeckBatteryCritical " << deckBatteryCritical << "\nsetupDone " << setupDone << "\n";
             for (size_t i{}; i < mapping::Functions.size(); i++)
                 file << "bind" << mapping::Functions[i].key << " " << static_cast<int>(mapping.bindings[i].type) << " " << mapping.bindings[i].index << " " << mapping.bindings[i].inverted << " " << mapping.hold[i] << "\n";
             if (!file)

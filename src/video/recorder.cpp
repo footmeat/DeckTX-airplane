@@ -29,6 +29,7 @@ struct Recorder::Encoder {
     double seconds{};
     int frames{};
     std::chrono::steady_clock::time_point lastSpaceCheck{};
+    std::filesystem::path folder; //!< Where the file is, for checking the free space.
     bool failed{};
 };
 
@@ -73,6 +74,7 @@ Recorder::Recorder()
 
 Recorder::~Recorder() {
     Stop();
+    WaitUntilSaved(std::chrono::seconds{10});
     worker.request_stop();
     wake.notify_all();
     if (worker.joinable())
@@ -107,8 +109,11 @@ bool Recorder::Start(const std::filesystem::path& where) {
         status.error = "Not enough free space to record";
         return false;
     }
+    // If the last recording is still being finished, the worker finishes it first, then starts this one's file.
     folder = where;
+    const bool saving{status.saving};
     status = {};
+    status.saving = saving;
     status.recording = true;
     recording = true;
     return true;
@@ -118,10 +123,16 @@ void Recorder::Stop() {
     if (!recording)
         return;
     recording = false;
-    std::unique_lock lock{mutex};
+    std::scoped_lock lock{mutex};
     stopRequested = true;
+    status.recording = false;
+    status.saving = true;
     wake.notify_all();
-    wake.wait_for(lock, std::chrono::seconds{5}, [&] { return !stopRequested; });
+}
+
+void Recorder::WaitUntilSaved(std::chrono::milliseconds longest) {
+    std::unique_lock lock{mutex};
+    wake.wait_for(lock, longest, [&] { return !stopRequested; });
 }
 
 Recorder::Status Recorder::GetStatus() {
@@ -200,6 +211,11 @@ void Recorder::Submit(const SDL_Surface* surface) {
 
 bool Recorder::OpenFile(const Frame& frame) {
     auto* fresh{new Encoder{}};
+    std::filesystem::path folder;
+    {
+        std::scoped_lock lock{mutex};
+        folder = this->folder;
+    }
     std::filesystem::path path{folder / fmt::format("DeckTX {}.mp4", TimeStamp())};
     for (int i{2}; std::filesystem::exists(path) && i < 100; i++)
         path = folder / fmt::format("DeckTX {} ({}).mp4", TimeStamp(), i);
@@ -251,6 +267,7 @@ bool Recorder::OpenFile(const Frame& frame) {
     fresh->width = frame.width;
     fresh->height = frame.height;
     fresh->lastSpaceCheck = std::chrono::steady_clock::now();
+    fresh->folder = folder;
     encoder = fresh;
 
     std::scoped_lock lock{mutex};
@@ -305,7 +322,7 @@ void Recorder::CloseFile() {
     mp4_h26x_write_close(&encoder->writer);
     MP4E_close(encoder->mux);
     std::fclose(encoder->file);
-    {
+    if (!recording) { // Otherwise a new recording has started, and the status is already its.
         std::scoped_lock lock{mutex};
         status.seconds = encoder->seconds;
         status.bytes = encoder->bytes;
@@ -352,7 +369,7 @@ void Recorder::Worker(std::stop_token stop) {
             const auto now{std::chrono::steady_clock::now()};
             if (ok && now - encoder->lastSpaceCheck > std::chrono::seconds{5}) {
                 encoder->lastSpaceCheck = now;
-                if (FreeSpace(folder) < MinFreeBytes / 2) {
+                if (FreeSpace(encoder->folder) < MinFreeBytes / 2) {
                     ok = false;
                     std::scoped_lock lock{mutex};
                     status.error = "The disk is nearly full";
@@ -376,7 +393,8 @@ void Recorder::Worker(std::stop_token stop) {
             std::scoped_lock lock{mutex};
             waiting.reset();
             stopRequested = false;
-            status.recording = false;
+            status.saving = false;
+            status.recording = recording; // A new recording may have started while this one was being finished.
             wake.notify_all();
         }
     }
